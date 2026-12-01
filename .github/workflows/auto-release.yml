@@ -70,7 +70,7 @@ jobs:
           echo "CACHE_RELEASES=$SCHEDULED_CACHE_RELEASES" >> "$GITHUB_OUTPUT"
 
       - name: Upload patch updates changelog
-        uses: actions/upload-artifact@main
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ steps.should_build.outputs.SHOULD_BUILD != '' }}
         with:
           name: Patch-Updates
