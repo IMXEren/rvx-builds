@@ -3,7 +3,7 @@ curl_cffi==0.17.0
 environs==15.2.0
 google-play-scraper==1.2.7
 loguru==0.8.0
-packaging==26.3
+packaging==26.4
 pre-commit==4.7.0
 pyaxmlparser==0.3.31
 pydoll-python @ git+https://github.com/IMXEren/pydoll@3.1.0-dev.1
