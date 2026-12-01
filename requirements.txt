@@ -10,7 +10,7 @@ pydoll-python @ git+https://github.com/IMXEren/pydoll@3.1.0-dev.1
 python-dotenv==1.2.4
 requests==2.34.2
 ruamel.yaml==0.19.1
-semver==3.1.2
+semver==3.2.0
 tenacity==9.2.1
 tqdm==4.70.1
 turbohtml==1.16.4
