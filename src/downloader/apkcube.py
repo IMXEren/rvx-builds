@@ -28,8 +28,7 @@ PAGE_TIMEOUT = 60
 STEP_TIMEOUT = 60
 # APKCube pulls an uncached build from Play before offering it.
 FETCH_TIMEOUT = 60
-# Turnstile after the hold can take minutes to clear.
-VERIFY_TIMEOUT = 300
+VERIFY_TIMEOUT = 60
 # The check fails when released over 600 ms after it fills.
 HOLD_MARGIN = 0.25
 # Visitor-like pauses in seconds: on the app page, before the click, before the hold.
@@ -46,6 +45,11 @@ LATEST_BUTTON = (
     " or starts-with(normalize-space(.), 'Download XAPK')]"
 )
 HOLD_BUTTON = "//button[contains(normalize-space(.), 'Hold to verify')]"
+VERIFY_DIALOG = "//*[@role='dialog'][.//*[normalize-space(.)='Verify to download']]"
+# Shown when Turnstile fails to load, such as error 600010.
+RETRY_BUTTON = f"{VERIFY_DIALOG}//button[normalize-space(.)='Try again']"
+VERIFY_RETRIES = 2
+VERIFY_POLL = 2
 
 
 def _linger(bounds: tuple[float, float]) -> None:
@@ -62,6 +66,23 @@ def _targeted_button(tab: Tab) -> WebElement:
     button.scroll_into_view()
     button.click(humanize=True)
     return tab.query(TARGETED_BUTTON, timeout=FETCH_TIMEOUT)
+
+
+def _verified(tab: Tab) -> bool:
+    """Wait while the verify dialog is open, retrying a failed check, and return whether it passed."""
+    deadline = time.monotonic() + VERIFY_TIMEOUT
+    retries = 0
+    while time.monotonic() < deadline and tab.query(VERIFY_DIALOG, timeout=0, raise_exc=False):
+        retry = tab.query(RETRY_BUTTON, timeout=0, raise_exc=False)
+        if retry:
+            if retries == VERIFY_RETRIES:
+                return False
+            retries += 1
+            logger.warning(f"APKCube's Turnstile check failed to load, retrying ({retries}/{VERIFY_RETRIES})")
+            _linger(HOLD_DELAY)
+            retry.click(humanize=True)
+        time.sleep(VERIFY_POLL)
+    return True
 
 
 def _click_download(tab: Tab, button: WebElement) -> int:
@@ -155,6 +176,9 @@ class ApkCube(Downloader):
                     tab.mouse.down()
                     time.sleep(required_ms / 1000 + HOLD_MARGIN)
                     tab.mouse.up()
+                    if not _verified(tab):
+                        msg = "APKCube's Turnstile check kept failing to load"
+                        raise APKCubeAPKDownloadError(msg, url=page_url)
                 answer = download.json()
         except (ProwlTabError, PydollException, SyncError, KeyError, TypeError) as exc:
             msg = f"APKCube download page did not hand out a file: {exc}"

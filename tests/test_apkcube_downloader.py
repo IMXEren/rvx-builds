@@ -12,9 +12,13 @@ from src.downloader.apkcube import (
     FETCH_TIMEOUT,
     LATEST_BUTTON,
     PAGE_TIMEOUT,
+    RETRY_BUTTON,
     TARGETED_BUTTON,
+    VERIFY_DIALOG,
+    VERIFY_RETRIES,
     ApkCube,
     _targeted_button,
+    _verified,
 )
 from src.exceptions import APKCubeAPKDownloadError, VersionNotFoundError
 
@@ -115,7 +119,9 @@ class ApkCubeDownloaderTests(TestCase):
         """A refusal from the download request is reported instead of a missing-key error."""
         answers = iter([{"hold": {"requiredMs": 0}}, {"error": {"code": "FIREWALL_BLOCKED"}}])
         tab = MagicMock()
-        tab.query.return_value.get_bounds_using_js.return_value = {"x": 10, "y": 20, "width": 100, "height": 40}
+        element = MagicMock()
+        element.get_bounds_using_js.return_value = {"x": 10, "y": 20, "width": 100, "height": 40}
+        tab.query.side_effect = lambda xpath, **_: None if xpath == VERIFY_DIALOG else element
         tab.expect_response.side_effect = lambda *_, **__: nullcontext(SimpleNamespace(json=lambda: next(answers)))
         with (
             patch("src.downloader.apkcube.cdp_token", return_value="token"),
@@ -142,6 +148,27 @@ class ApkCubeDownloaderTests(TestCase):
 
         fetch.click.assert_called_once_with(humanize=True)
         tab.query.assert_called_with(TARGETED_BUTTON, timeout=FETCH_TIMEOUT)
+
+    def test_failed_verification_is_retried_then_given_up(self: Self) -> None:
+        """Turnstile's "Try again" is clicked a bounded number of times before the check counts as failed."""
+        retry = MagicMock()
+        tab = MagicMock()
+        tab.query.side_effect = lambda xpath, **_: retry if xpath in {VERIFY_DIALOG, RETRY_BUTTON} else None
+        with patch("src.downloader.apkcube._linger"), patch("src.downloader.apkcube.time.sleep"):
+            self.assertFalse(_verified(tab))
+
+        self.assertEqual(VERIFY_RETRIES, retry.click.call_count)
+
+    def test_verification_passes_once_the_dialog_closes(self: Self) -> None:
+        """A retried check that then clears counts as passed."""
+        open_states = iter([True, True, False])
+        retries = iter([MagicMock(), None])
+        tab = MagicMock()
+        tab.query.side_effect = lambda xpath, **_: (
+            next(open_states) if xpath == VERIFY_DIALOG else next(retries) if xpath == RETRY_BUTTON else None
+        )
+        with patch("src.downloader.apkcube._linger"), patch("src.downloader.apkcube.time.sleep"):
+            self.assertTrue(_verified(tab))
 
     def test_cached_build_is_downloaded_directly(self: Self) -> None:
         """A cached targeted build's download button is used without fetching."""
