@@ -10,7 +10,14 @@ from unittest.mock import MagicMock, patch
 
 from pydoll.sync import Key
 
-from src.downloader.apkcube import LATEST_BUTTON, PAGE_TIMEOUT, ApkCube
+from src.downloader.apkcube import (
+    FETCH_TIMEOUT,
+    LATEST_BUTTON,
+    PAGE_TIMEOUT,
+    TARGETED_BUTTON,
+    ApkCube,
+    _targeted_button,
+)
 from src.exceptions import APKCubeAPKDownloadError, VersionNotFoundError
 
 if TYPE_CHECKING:
@@ -123,6 +130,28 @@ class ApkCubeDownloaderTests(TestCase):
         tab.query.assert_any_call(LATEST_BUTTON, timeout=PAGE_TIMEOUT)
         tab.keyboard.down.assert_called_once_with(Key.SPACE)
         tab.keyboard.up.assert_called_once_with(Key.SPACE)
+
+    def test_uncached_build_is_fetched_before_its_download_button(self: Self) -> None:
+        """An uncached targeted build is fetched first, then its own download button is used."""
+        fetch, download = MagicMock(), MagicMock()
+        fetch.text.return_value = "Fetch this build"
+        tab = MagicMock()
+        tab.query.side_effect = [fetch, download]
+        with patch("src.downloader.apkcube._linger"):
+            self.assertIs(download, _targeted_button(tab))
+
+        fetch.click.assert_called_once_with(humanize=True)
+        tab.query.assert_called_with(TARGETED_BUTTON, timeout=FETCH_TIMEOUT)
+
+    def test_cached_build_is_downloaded_directly(self: Self) -> None:
+        """A cached targeted build's download button is used without fetching."""
+        download = MagicMock()
+        download.text.return_value = "Download this build 169 MB"
+        tab = MagicMock()
+        tab.query.return_value = download
+        self.assertIs(download, _targeted_button(tab))
+        download.click.assert_not_called()
+        tab.query.assert_called_once()
 
     def test_source_for_package_reads_the_app_slug(self: Self) -> None:
         """Discovery takes the app slug from the downloader page and needs a reserved-tab token."""

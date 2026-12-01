@@ -26,6 +26,8 @@ UNIVERSAL_ARCH = "universal"
 FILE_EXTENSIONS = ("apk", "apks", "xapk", "apkm")
 PAGE_TIMEOUT = 60
 STEP_TIMEOUT = 60
+# APKCube pulls an uncached build from Play before offering it.
+FETCH_TIMEOUT = 60
 # Turnstile after the hold can take minutes to clear.
 VERIFY_TIMEOUT = 300
 # The check fails when released over 600 ms after it fills.
@@ -38,6 +40,7 @@ CLICK_WAIT = 10
 CLICK_ATTEMPTS = 3
 # Renders after the newest build's button, which a targeted download must not take.
 TARGETED_BUTTON = "//button[contains(normalize-space(.), 'Download this build')]"
+FETCH_BUTTON = "//button[contains(normalize-space(.), 'Fetch this build')]"
 LATEST_BUTTON = (
     "(//button | //a)[starts-with(normalize-space(.), 'Download APK')"
     " or starts-with(normalize-space(.), 'Download XAPK')]"
@@ -48,6 +51,17 @@ HOLD_BUTTON = "//button[contains(normalize-space(.), 'Hold to verify')]"
 def _linger(bounds: tuple[float, float]) -> None:
     """Pause for a random time within the bounds."""
     time.sleep(random.uniform(*bounds))  # noqa: S311 - pacing, not security
+
+
+def _targeted_button(tab: Tab) -> WebElement:
+    """Return the targeted build's download button, asking APKCube to fetch the build first when uncached."""
+    button = tab.query(f"{TARGETED_BUTTON} | {FETCH_BUTTON}", timeout=PAGE_TIMEOUT)
+    if "Fetch this build" not in button.text():
+        return button
+    _linger(CLICK_DWELL)
+    button.scroll_into_view()
+    button.click(humanize=True)
+    return tab.query(TARGETED_BUTTON, timeout=FETCH_TIMEOUT)
 
 
 def _click_download(tab: Tab, button: WebElement) -> int:
@@ -131,7 +145,7 @@ class ApkCube(Downloader):
                 tab.go_to(app_page, timeout=PAGE_TIMEOUT)
                 _linger(APP_PAGE_DWELL)
                 tab.execute_command(PageCommands.navigate(page_url, referrer=app_page))
-                button = tab.query(TARGETED_BUTTON if targeted else LATEST_BUTTON, timeout=PAGE_TIMEOUT)
+                button = _targeted_button(tab) if targeted else tab.query(LATEST_BUTTON, timeout=PAGE_TIMEOUT)
                 _linger(CLICK_DWELL)
                 required_ms = _click_download(tab, button)
                 tab.query(HOLD_BUTTON, timeout=STEP_TIMEOUT).focus()
