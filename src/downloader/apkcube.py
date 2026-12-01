@@ -10,7 +10,7 @@ from urllib.parse import quote, unquote
 from loguru import logger
 from pydoll.commands.page_commands import PageCommands
 from pydoll.exceptions import PydollException, WaitTimeout
-from pydoll.sync import Key, SyncError, Tab, WebElement
+from pydoll.sync import SyncError, Tab, WebElement
 
 from src.apks.version_sorter import VersionSorter
 from src.downloader.download import Downloader
@@ -148,12 +148,13 @@ class ApkCube(Downloader):
                 button = _targeted_button(tab) if targeted else tab.query(LATEST_BUTTON, timeout=PAGE_TIMEOUT)
                 _linger(CLICK_DWELL)
                 required_ms = _click_download(tab, button)
-                tab.query(HOLD_BUTTON, timeout=STEP_TIMEOUT).focus()
+                hold = tab.query(HOLD_BUTTON, timeout=STEP_TIMEOUT).get_bounds_using_js()
+                tab.mouse.move(hold["x"] + hold["width"] / 2, hold["y"] + hold["height"] / 2, humanize=True)
                 _linger(HOLD_DELAY)
                 with tab.expect_response(re.compile("/api/downloads/request"), timeout=VERIFY_TIMEOUT) as download:
-                    tab.keyboard.down(Key.SPACE)
+                    tab.mouse.down()
                     time.sleep(required_ms / 1000 + HOLD_MARGIN)
-                    tab.keyboard.up(Key.SPACE)
+                    tab.mouse.up()
                 answer = download.json()
         except (ProwlTabError, PydollException, SyncError, KeyError, TypeError) as exc:
             msg = f"APKCube download page did not hand out a file: {exc}"

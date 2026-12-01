@@ -8,8 +8,6 @@ from typing import TYPE_CHECKING, Any, Self, cast
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
-from pydoll.sync import Key
-
 from src.downloader.apkcube import (
     FETCH_TIMEOUT,
     LATEST_BUTTON,
@@ -117,6 +115,7 @@ class ApkCubeDownloaderTests(TestCase):
         """A refusal from the download request is reported instead of a missing-key error."""
         answers = iter([{"hold": {"requiredMs": 0}}, {"error": {"code": "FIREWALL_BLOCKED"}}])
         tab = MagicMock()
+        tab.query.return_value.get_bounds_using_js.return_value = {"x": 10, "y": 20, "width": 100, "height": 40}
         tab.expect_response.side_effect = lambda *_, **__: nullcontext(SimpleNamespace(json=lambda: next(answers)))
         with (
             patch("src.downloader.apkcube.cdp_token", return_value="token"),
@@ -128,8 +127,9 @@ class ApkCubeDownloaderTests(TestCase):
 
         tab.go_to.assert_called_once_with(SOURCE, timeout=PAGE_TIMEOUT)
         tab.query.assert_any_call(LATEST_BUTTON, timeout=PAGE_TIMEOUT)
-        tab.keyboard.down.assert_called_once_with(Key.SPACE)
-        tab.keyboard.up.assert_called_once_with(Key.SPACE)
+        tab.mouse.move.assert_called_once_with(60, 40, humanize=True)
+        tab.mouse.down.assert_called_once_with()
+        tab.mouse.up.assert_called_once_with()
 
     def test_uncached_build_is_fetched_before_its_download_button(self: Self) -> None:
         """An uncached targeted build is fetched first, then its own download button is used."""
