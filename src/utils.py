@@ -12,7 +12,7 @@ from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeGuard
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 import curl_cffi
@@ -31,6 +31,7 @@ from src.signals import get_process_cancel_token
 if TYPE_CHECKING:
     from src.app import APP
     from src.config import RevancedConfig
+    from src.githosts import Release
 
 
 from src.downloader.sources import APK_MIRROR_APK_CHECK
@@ -98,20 +99,9 @@ def update_session_data(user_agent: str | None = None, cookies: list[dict[str, A
         session.cookies.update(to_cookie_jar(cookies))
 
 
-def update_changelog(name: str, response: dict[str, str]) -> None:
-    """The function `update_changelog` updates the changelog file.
-
-    Parameters
-    ----------
-    name : str
-        A string representing the name of the change or update.
-    response : Dict[str, str]
-        The `response` parameter is a dictionary that contains information about the changes made. The keys
-    in the dictionary represent the type of change (e.g., "bug fix", "feature", "documentation"), and
-    the values represent the specific changes made for each type.
-    """
-    source_metadata = SourceMetadata.for_response(response)
-    changelogs[name] = source_metadata
+def update_changelog(release: Release) -> None:
+    """Record a resource release for the changelog."""
+    changelogs[release.key] = SourceMetadata.from_release(release)
 
 
 def format_changelog(metadata: SourceMetadata, heading_level: str = "#") -> str:
@@ -542,14 +532,18 @@ def generate_per_app_changelog(app_data: dict[str, Any]) -> str:
     patches_urls: list[str] = app_dump.get("patches_dl_list", [])
     all_urls = [url for url in [*patches_urls, cli_url] if url]
 
-    # Match URLs to changelog entries using metadata.name substring
-    # Copy the global dict so we don't mutate it while iterating
+    # Repository paths can be identical on different hosts.
     remaining = dict(changelogs)
     matched: list[SourceMetadata] = []
 
     for url in all_urls:
+        source = urlsplit(url)
         for key, meta in list(remaining.items()):
-            if meta.name in url:
+            release = urlsplit(meta.html_url)
+            repo_path = f"/{meta.name}"
+            if source.netloc.lower() == release.netloc.lower() and (
+                source.path.rstrip("/") == repo_path or source.path.startswith(f"{repo_path}/")
+            ):
                 matched.append(meta)
                 del remaining[key]
                 break

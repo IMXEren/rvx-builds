@@ -6,6 +6,7 @@ from typing import Self
 lazy from environs import Env
 
 from src.cli_args import DEFAULT_CLI_PROFILE
+from src.githosts import parse_hosts
 from src.utils import default_build, default_cli, default_patches, possible_archs, resource_folder
 
 
@@ -20,6 +21,7 @@ class RevancedConfig(object):
         self.existing_downloaded_apks = env.list("EXISTING_DOWNLOADED_APKS", [])
         self.github_pat = env.str("GITHUB_PAT", None)
         self.gitlab_pat = env.str("GITLAB_PAT", None)
+        self.git_hosts = parse_hosts(env.str("GIT_HOSTS", "{}"))
         self.dry_run = env.bool("DRY_RUN", False)
         self.global_cli_dl = env.str("GLOBAL_CLI_DL", default_cli)
         self.global_patches_dl = env.str("GLOBAL_PATCHES_DL", default_patches)

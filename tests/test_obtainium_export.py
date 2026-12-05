@@ -16,7 +16,8 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from src.app import APP
-from src.metadata import GithubSourceMetadata, SourceMetadata  # noqa: F401
+from src.githosts import HostKind
+from src.metadata import SourceMetadata
 from src.utils import (
     generate_obtainium_export,
     generate_per_app_changelog,
@@ -164,21 +165,23 @@ class ChangelogGeneratorTests(TestCase):
 
     def test_generate_per_app_changelog_with_changelogs(self: Self) -> None:
         """Changelog with GitHub-sourced tools should render full Markdown."""
-        cli_meta = GithubSourceMetadata(
+        cli_meta = SourceMetadata(
             name="revanced/revanced-cli",
             tag="v6.0.0",
             body="Release notes for CLI",
             html_url="https://github.com/revanced/revanced-cli/releases/tag/v6.0.0",
             published_at=datetime(2025, 1, 1, tzinfo=UTC),
+            source_type=HostKind.GITHUB,
         )
-        patches_meta = GithubSourceMetadata(
+        patches_meta = SourceMetadata(
             name="revanced/revanced-patches",
             tag="v5.0.0",
             body="Patch release notes",
             html_url="https://github.com/revanced/revanced-patches/releases/tag/v5.0.0",
             published_at=datetime(2025, 1, 2, tzinfo=UTC),
+            source_type=HostKind.GITHUB,
         )
-        changelogs: dict[str, GithubSourceMetadata] = {
+        changelogs: dict[str, SourceMetadata] = {
             "revanced/revanced-cli": cli_meta,
             "revanced/revanced-patches": patches_meta,
         }
@@ -219,6 +222,36 @@ class ChangelogGeneratorTests(TestCase):
             result.index("revanced/revanced-cli"),
         )
 
+    def test_changelog_matches_exact_host_and_repository(self: Self) -> None:
+        """Identical repository names on different forges cannot mix changelogs."""
+        github = SourceMetadata(
+            name="owner/patches",
+            tag="v1",
+            body="GitHub notes",
+            html_url="https://github.com/owner/patches/releases/tag/v1",
+            published_at=datetime(2025, 1, 1, tzinfo=UTC),
+            source_type=HostKind.GITHUB,
+        )
+        codeberg = SourceMetadata(
+            name="owner/patches",
+            tag="v2",
+            body="Codeberg notes",
+            html_url="https://codeberg.org/owner/patches/releases/tag/v2",
+            published_at=datetime(2025, 1, 2, tzinfo=UTC),
+            source_type=HostKind.CODEBERG,
+        )
+        with patch.dict("src.utils.changelogs", {"github": github, "codeberg": codeberg}, clear=True):
+            result = generate_per_app_changelog(
+                {
+                    "app_dump": {
+                        "patches_dl_list": ["https://codeberg.org/owner/patches/releases/latest"],
+                        "cli_dl": "https://github.com/owner/patches-extra",
+                    },
+                },
+            )
+        self.assertIn("Codeberg notes", result)
+        self.assertNotIn("GitHub notes", result)
+
     def test_generate_per_app_changelog_missing_tool(self: Self) -> None:
         """Tools without changelog data should show 'Changelog not available'."""
         app_data = {
@@ -238,12 +271,13 @@ class ChangelogGeneratorTests(TestCase):
 
     def test_generate_per_app_changelog_multiple_patches(self: Self) -> None:
         """Multiple patch bundles should be numbered Patches-1, Patches-2, etc."""
-        meta = GithubSourceMetadata(
+        meta = SourceMetadata(
             name="revanced/revanced-cli",
             tag="v6.0.0",
             body="Notes",
             html_url="https://github.com/revanced/revanced-cli/releases/tag/v6.0.0",
             published_at=datetime(2025, 1, 1, tzinfo=UTC),
+            source_type=HostKind.GITHUB,
         )
 
         app_data = {
@@ -269,12 +303,13 @@ class ChangelogGeneratorTests(TestCase):
     def test_write_per_app_changelogs_creates_files(self: Self) -> None:
         """Create per-app changelog files for apps with output filenames."""
         with TemporaryDirectory() as temp_dir, chdir(temp_dir):
-            meta = GithubSourceMetadata(
+            meta = SourceMetadata(
                 name="revanced/revanced-cli",
                 tag="v6.0.0",
                 body="Notes",
                 html_url="https://github.com/revanced/revanced-cli/releases/tag/v6.0.0",
                 published_at=datetime(2025, 1, 1, tzinfo=UTC),
+                source_type=HostKind.GITHUB,
             )
 
             updates_info = {

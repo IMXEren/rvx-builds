@@ -51,6 +51,7 @@ def _config(temp_folder: Path) -> RevancedConfig:
             existing_downloaded_apks=[],
             github_pat=None,
             gitlab_pat=None,
+            git_hosts={},
             dry_run=False,
             disable_caching=False,
             temp_folder=temp_folder,

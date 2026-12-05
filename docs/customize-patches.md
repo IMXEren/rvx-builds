@@ -25,6 +25,7 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
 | [EXISTING_DOWNLOADED_APKS ](#existing-downloaded-apks)    |           Already downloaded clean apks           | []                                                                                                       |
 | [GITHUB_PAT](#personal-access-token)                      |             GitHub Token to be used               | None                                                                                                     |
 | [GITLAB_PAT](#personal-access-token)                      |             GitLab Token to be used               | None                                                                                                     |
+| [GIT_HOSTS](#git-hosts)                                   |      Self-hosted git hosts and their kind         | None                                                                                                     |
 | [PROWL_URL](#prowl-browser-service)                       |        Prowl browser-service endpoint              | http://prowl:8191                                                                                        |
 | [PROWL_IMAGE](#prowl-browser-service)                     |        Private Prowl image to pull                 | `.prowl-version` without leading `v`                                                                    |
 | [PROWL_BUILD_CONTEXT](#prowl-browser-service)             |        Prowl source fallback                       | the pinned ref in `.prowl-version`                                                                      |
@@ -190,6 +191,13 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
    `/apks` folder with names `youtube.apk` & `youtube_music.apk` (apk naming format - `<APP_NAME>.apk`) respectively.
 6. <a id="personal-access-token"></a>If you run script again & again. You might hit GitHub/GitLab API limits.
     In that case you can provide your Personal Access Tokens by adding secrets `GITHUB_PAT` and `GITLAB_PAT` in `[custom GitHub secrets](extras.md#custom-secrets)`.
+    `GITHUB_PAT` is only sent to github.com and `GITLAB_PAT` only to gitlab.com. Tokens for any other git host go in
+    `GIT_HOSTS` as inline YAML settings. Each token is only sent to its own host.
+
+   ```ini
+    GIT_HOSTS='{codeberg.org: {token_env: CODEBERG_ORG_PAT}, git.example.com: {kind: forgejo, token_env: GIT_EXAMPLE_COM_PAT}}'
+   ```
+
 7. <a id="global-resources"></a>You can provide Direct download to the resource to used for patching apps `.env` file
    or in `ENVS` in `GitHub secrets` in the format -
 
@@ -199,12 +207,33 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
    ```
 
    The ReVanced API `.rvp` endpoint is the default patches source because it provides the binary patch bundle directly.
-   GitLab release URLs are also supported for resources. The tool resolves the latest release through GitLab's
-   release API and filters release links/sources with the same asset extension regex used for GitHub.
+   <a id="git-hosts"></a>Repository URLs on GitHub, GitLab, Codeberg and Gitea are also supported for resources. The tool
+   resolves the release through the host's release API and picks the asset matching the resource's file extension.
+   For self-hosted instances, `GIT_HOSTS` accepts an inline YAML mapping with optional `kind` and `token_env` per host.
+   `token_env` names an environment variable, resolved after YAML parsing. Missing or empty variables fail clearly.
+   Literal `token` values also work, but cannot be combined with `token_env` in the same entry.
+   The kind can be `github` (GitHub Enterprise),
+   `gitlab`, `gitea`, `forgejo` or `codeberg`. Explicit settings override the built-in public hosts, followed by the
+   bundled ecosyste.ms registry. Omitting `kind` keeps that lookup, including for token-only entries.
+   Unknown hosts and unsupported registry kinds do not select a git host downloader. Keys must be exact hosts
+   (or host:port), not wildcards. JSON syntax also works.
+   Quoted multiline YAML is supported in `.env` too:
+
+   ```ini
+   GIT_HOSTS='
+   git.example.com:
+     kind: forgejo
+     token_env: GIT_EXAMPLE_COM_PAT
+   codeberg.org:
+     token_env: CODEBERG_ORG_PAT
+   '
+   ```
 
    ```ini
     GLOBAL_CLI_DL=https://gitlab.com/example/revanced-cli
     GLOBAL_PATCHES_DL=https://gitlab.com/example/revanced-patches/-/releases/permalink/latest
+    YOUTUBE_PATCHES_DL=https://codeberg.org/example/morphe-patches
+    GIT_HOSTS='{git.example.com: {kind: gitea}, ghe.example.com: {kind: github}}'
    ```
 
    Resources downloaded from envs and will be used for patching for any **APP_NAME**.
@@ -231,8 +260,8 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
    The tool will download all specified patch bundles and apply them together using the ReVanced CLI's multiple `-p` argument support.<br>
    If you have want to provide resource locally in the apks folder. You can specify that by mentioning filename
    prefixed with `local://`.<br>
-   _Note_ - The link provided must be direct DLs, unless they are from GitHub or GitLab.<br>
-   _Note_ - If your patches resource are available on GitHub/GitLab and you want to select latest resource without
+   _Note_ - The link provided must be direct DLs, unless they are from a supported git host.<br>
+   _Note_ - If your patches resource are available on a git host and you want to select latest resource without
     excluding pre-release you can add `latest-prerelease` to the URL.<br>
 
    Example:
