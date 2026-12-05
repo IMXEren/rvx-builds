@@ -21,7 +21,7 @@ from src.exceptions import BuilderError, DownloadError, PatchingFailedError
 from src.githosts import host_for
 from src.jars.normalize import normalize_jar_hash
 from src.utils import pbundles_norm_hashes, slugify, time_zone, update_changelog
-lazy from src.config import RevancedConfig
+lazy from src.config import BuilderConfig
 
 if TYPE_CHECKING:
     from src.apks.version_sorter import VersionCodes
@@ -39,13 +39,13 @@ class _DownloadLockState(NamedTuple):
 class APP(object):
     """Patched APK."""
 
-    def __init__(self: Self, app_name: str, package_name: str, config: RevancedConfig) -> None:
+    def __init__(self: Self, app_name: str, package_name: str, config: BuilderConfig) -> None:
         """Initialize APP.
 
         Args:
         ----
             app_name (str): Name of the app.
-            config (RevancedConfig): Configuration object.
+            config (BuilderConfig): Configuration object.
         """
         self.app_name = app_name
         # Keep the requested selector separate from the concrete version discovered by a download source.
@@ -118,7 +118,7 @@ class APP(object):
 
     def download_apk_for_patching(
         self: Self,
-        config: RevancedConfig,
+        config: BuilderConfig,
         download_cache: dict[tuple[str, str], tuple[str, str, str]],
         download_lock: Lock,
     ) -> None:
@@ -227,7 +227,7 @@ class APP(object):
         # For URL-based sources, source+version is already unique
         return (self.download_source, version)
 
-    def get_cli_temporary_files_path(self: Self, config: RevancedConfig) -> str:
+    def get_cli_temporary_files_path(self: Self, config: BuilderConfig) -> str:
         """Return this app's isolated CLI temp path for tools that support caller-selected temp dirs."""
         # Including patch source and app name prevents parallel patch families from sharing purge-sensitive work dirs.
         temp_leaf = slugify(f"{self._get_patch_source_label()}-{self.app_name}") or slugify(self.app_name)
@@ -387,7 +387,7 @@ class APP(object):
         return self.__dict__
 
     @staticmethod
-    def download(url: str, config: RevancedConfig, assets_filter: str, file_name: str = "") -> tuple[str, str]:
+    def download(url: str, config: BuilderConfig, assets_filter: str, file_name: str = "") -> tuple[str, str]:
         """The `download` function downloads a file from a given URL & filters the assets based on a given filter.
 
         Parameters
@@ -395,8 +395,8 @@ class APP(object):
         url : str
             The `url` parameter is a string that represents the URL of the resource you want to download.
             It can be a git host repository URL, a direct download URL, or a local file URL.
-        config : RevancedConfig
-            The `config` parameter is an instance of the `RevancedConfig` class. It is used to provide
+        config : BuilderConfig
+            The `config` parameter is an instance of the `BuilderConfig` class. It is used to provide
             configuration settings for the download process.
         assets_filter : str
             The `assets_filter` parameter is a string that is used to filter the assets to be downloaded
@@ -467,7 +467,7 @@ class APP(object):
         resource_name: str,
         tag: str,
         file_name: str,
-        download_tasks: list[tuple[str, str, RevancedConfig, str]],
+        download_tasks: list[tuple[str, str, BuilderConfig, str]],
         resource_cache: dict[str, tuple[str, str]],
     ) -> None:
         """Handle newly downloaded resource and update cache."""
@@ -481,20 +481,20 @@ class APP(object):
 
     def _prepare_download_tasks(
         self: Self,
-        config: RevancedConfig,
-    ) -> list[tuple[str, str, RevancedConfig, str]]:
+        config: BuilderConfig,
+    ) -> list[tuple[str, str, BuilderConfig, str]]:
         """Prepare download tasks with configuration."""
         base_tasks = self._setup_download_tasks()
         return [(name, url, config, filter_pattern) for name, url, _, filter_pattern in base_tasks]
 
     def _filter_cached_resources(
         self: Self,
-        download_tasks: list[tuple[str, str, RevancedConfig, str]],
+        download_tasks: list[tuple[str, str, BuilderConfig, str]],
         resource_cache: dict[str, tuple[str, str]],
         resource_lock: Lock,
-    ) -> list[tuple[str, str, RevancedConfig, str]]:
+    ) -> list[tuple[str, str, BuilderConfig, str]]:
         """Filter out cached resources and handle cached ones."""
-        resources_to_download: list[tuple[str, str, RevancedConfig, str]] = []
+        resources_to_download: list[tuple[str, str, BuilderConfig, str]] = []
 
         if self._config_disables_caching(download_tasks):
             # Resource caching disabled means every configured resource URL is resolved freshly for this app.
@@ -518,7 +518,7 @@ class APP(object):
     def _download_with_dedup(
         self: Self,
         url: str,
-        cfg: RevancedConfig,
+        cfg: BuilderConfig,
         assets_filter: str,
         *,
         disable_caching: bool,
@@ -546,9 +546,9 @@ class APP(object):
 
     def _download_and_cache_resources(
         self: Self,
-        resources_to_download: list[tuple[str, str, RevancedConfig, str]],
-        download_tasks: list[tuple[str, str, RevancedConfig, str]],
-        config: RevancedConfig,
+        resources_to_download: list[tuple[str, str, BuilderConfig, str]],
+        download_tasks: list[tuple[str, str, BuilderConfig, str]],
+        config: BuilderConfig,
         locks: _DownloadLockState,
     ) -> None:
         """Download resources in parallel and update cache thread-safely."""
@@ -578,8 +578,8 @@ class APP(object):
     def _update_resource_cache(
         self: Self,
         futures: dict[str, concurrent.futures.Future[tuple[str, str]]],
-        resources_to_download: list[tuple[str, str, RevancedConfig, str]],
-        download_tasks: list[tuple[str, str, RevancedConfig, str]],
+        resources_to_download: list[tuple[str, str, BuilderConfig, str]],
+        download_tasks: list[tuple[str, str, BuilderConfig, str]],
         resource_cache: dict[str, tuple[str, str]],
         resource_lock: Lock,
     ) -> None:
@@ -615,14 +615,14 @@ class APP(object):
                     raise PatchingFailedError(msg) from e
 
     @staticmethod
-    def _config_disables_caching(download_tasks: list[tuple[str, str, RevancedConfig, str]]) -> bool:
+    def _config_disables_caching(download_tasks: list[tuple[str, str, BuilderConfig, str]]) -> bool:
         """Return whether the prepared resource tasks are configured to skip shared caches."""
         # Every prepared task carries the same config object, so the first entry is enough to read the run policy.
         return bool(download_tasks and download_tasks[0][2].disable_caching)
 
     def download_patch_resources(
         self: Self,
-        config: RevancedConfig,
+        config: BuilderConfig,
         resource_cache: dict[str, tuple[str, str]],
         resource_lock: Lock,
         resource_dl_locks: dict[str, Lock],
@@ -632,7 +632,7 @@ class APP(object):
 
         Parameters
         ----------
-        config : RevancedConfig
+        config : BuilderConfig
             Configuration settings for the resource download tasks.
         resource_cache: dict[str, tuple[str, str]]
             Cache of previously downloaded resources.

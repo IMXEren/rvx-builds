@@ -30,7 +30,7 @@ from src.signals import get_process_cancel_token
 
 if TYPE_CHECKING:
     from src.app import APP
-    from src.config import RevancedConfig
+    from src.config import BuilderConfig
     from src.githosts import Release
 
 
@@ -401,7 +401,7 @@ def _write_obtainium_json_config(
     app_info: tuple[str, str],
     sources_path: Path,
     repo_info: tuple[str, str],
-    config: RevancedConfig,
+    config: BuilderConfig,
 ) -> None:
     """Write an Obtainium JSON app config next to its companion HTML source page."""
     app_name, _html_file_name = app_info
@@ -575,7 +575,7 @@ def write_per_app_changelogs(updates_info: dict[str, Any]) -> None:
         file_path.write_text(changelog, encoding="utf_8")
 
 
-def generate_obtainium_export(updates_info: dict[str, Any], config: RevancedConfig) -> None:
+def generate_obtainium_export(updates_info: dict[str, Any], config: BuilderConfig) -> None:
     """Generate HTML files for Obtainium."""
     if not config.obtainium_export and not config.obtainium_gh_private_export:
         return

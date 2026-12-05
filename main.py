@@ -9,7 +9,7 @@ from environs import Env
 from loguru import logger
 
 from src.app import APP
-from src.config import RevancedConfig
+from src.config import BuilderConfig
 from src.downloader.download import Downloader
 from src.exceptions import AppNotFoundError, BuilderError, PatchesJsonLoadError, PatchingFailedError
 from src.parser import Parser
@@ -37,7 +37,7 @@ AppCaches = tuple[
 ]
 
 
-def get_app(config: RevancedConfig, app_name: str) -> APP:
+def get_app(config: BuilderConfig, app_name: str) -> APP:
     """Get App object."""
     env_package_name = config.env.str(f"{app_name}_PACKAGE_NAME".upper(), None)
     package_name = env_package_name or Patches.get_package_name(app_name)
@@ -51,7 +51,7 @@ def raise_if_cancelled() -> None:
 
 def process_single_app(
     app_name: str,
-    config: RevancedConfig,
+    config: BuilderConfig,
     caches: AppCaches,
     previous: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -116,7 +116,7 @@ def _record_failed_app(app_name: str, error: Exception, failed_apps: list[str]) 
 
 
 def _process_apps_sequentially(
-    config: RevancedConfig,
+    config: BuilderConfig,
     caches: AppCaches,
     updates_info: dict[str, Any],
     failed_apps: list[str],
@@ -131,7 +131,7 @@ def _process_apps_sequentially(
 
 
 def _process_apps_in_parallel(
-    config: RevancedConfig,
+    config: BuilderConfig,
     caches: AppCaches,
     updates_info: dict[str, Any],
     failed_apps: list[str],
@@ -181,7 +181,7 @@ def main() -> None:
     """Entry point."""
     env = Env()
     env.read_env()
-    config = RevancedConfig(env)
+    config = BuilderConfig(env)
     updates_info = {}
     failed_apps: list[str] = []
     Downloader.extra_downloads(config)

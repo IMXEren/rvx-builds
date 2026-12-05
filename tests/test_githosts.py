@@ -30,7 +30,7 @@ from src.githosts import (
 )
 from src.githosts.gitlab import LATEST_RELEASE
 from src.metadata import SourceMetadata
-lazy from src.config import RevancedConfig
+lazy from src.config import BuilderConfig
 
 
 def _config(
@@ -38,10 +38,10 @@ def _config(
     tokens: dict[str, str] | None = None,
     github_pat: str | None = None,
     gitlab_pat: str | None = None,
-) -> RevancedConfig:
+) -> BuilderConfig:
     """Build the config fields git hosts read."""
     return cast(
-        "RevancedConfig",
+        "BuilderConfig",
         SimpleNamespace(
             git_hosts=parse_hosts(
                 json.dumps(
@@ -161,7 +161,7 @@ class TokenScopeTests(TestCase):
 class GithubShapedHostTests(TestCase):
     """Verify GitHub, GitHub Enterprise and Gitea release lookups."""
 
-    def _release(self: Self, url: str, config: RevancedConfig, *responses: MagicMock) -> tuple[Release, MagicMock]:
+    def _release(self: Self, url: str, config: BuilderConfig, *responses: MagicMock) -> tuple[Release, MagicMock]:
         """Resolve a release URL against canned API responses."""
         host = host_for(url, config)
         assert host is not None  # noqa: S101 - narrows the type
@@ -339,13 +339,13 @@ class InlineHostConfigTests(TestCase):
             self.assertNotIn("synthetic-secret", str(error.value))
 
     def test_env_configuration(self) -> None:
-        """RevancedConfig reads YAML from the actual env interface."""
+        """BuilderConfig reads YAML from the actual env interface."""
         from environs import Env  # noqa: PLC0415
 
-        from src.config import RevancedConfig  # noqa: PLC0415
+        from src.config import BuilderConfig  # noqa: PLC0415
 
         with patch.dict("os.environ", {"GIT_HOSTS": '{git.example.com: {kind: gitlab, token: "synthetic-token"}}'}):
-            config = RevancedConfig(Env())
+            config = BuilderConfig(Env())
         self.assertEqual({"PRIVATE-TOKEN": "synthetic-token"}, auth_headers("https://git.example.com/api/v4/x", config))
 
     def test_multiline_dotenv(self) -> None:

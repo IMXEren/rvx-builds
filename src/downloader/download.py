@@ -20,7 +20,7 @@ from src.exceptions import DownloadError
 from src.githosts import auth_headers
 from src.signals import get_process_cancel_token
 from src.utils import handle_request_response, implement_method, request_timeout, session
-lazy from src.config import RevancedConfig
+lazy from src.config import BuilderConfig
 
 # Extensions that are always treated as split APK bundles and repacked when a device spec is available.
 SPLIT_APK_EXTENSIONS = {".apkm", ".apks", ".xapk", ".zip"}
@@ -29,7 +29,7 @@ SPLIT_APK_EXTENSIONS = {".apkm", ".apks", ".xapk", ".zip"}
 class Downloader(object):
     """Files downloader."""
 
-    def __init__(self: Self, config: RevancedConfig) -> None:
+    def __init__(self: Self, config: BuilderConfig) -> None:
         self._CHUNK_SIZE = 10485760
         self._QUEUE: PriorityQueue[tuple[float, str]] = PriorityQueue()
         self._QUEUE_LENGTH = 0
@@ -348,7 +348,7 @@ class Downloader(object):
         self._download(dl, file_name)
 
     @staticmethod
-    def extra_downloads(config: RevancedConfig) -> None:
+    def extra_downloads(config: BuilderConfig) -> None:
         """Download extra files specified in EXTRA_FILES.
 
         Supports two formats after the `@` separator:
@@ -359,8 +359,8 @@ class Downloader(object):
 
         Parameters
         ----------
-        config : RevancedConfig
-            The `config` parameter is an instance of the `RevancedConfig` class. It is used to provide
+        config : BuilderConfig
+            The `config` parameter is an instance of the `BuilderConfig` class. It is used to provide
         configuration settings for the download process.
         """
         try:

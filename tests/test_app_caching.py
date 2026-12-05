@@ -15,7 +15,7 @@ from src.apks.version_fallback import VersionFallback
 from src.app import APP
 
 if TYPE_CHECKING:
-    from src.config import RevancedConfig
+    from src.config import BuilderConfig
     from src.downloader.download import Downloader
 
 
@@ -38,7 +38,7 @@ class AppVersionStateTests(TestCase):
         config.env.bool.side_effect = lambda _key, default=None: default
 
         with patch("src.app.logger.warning") as warning:
-            app = APP("sample", "com.example", cast("RevancedConfig", config))
+            app = APP("sample", "com.example", cast("BuilderConfig", config))
 
         self.assertIs(PatchBase.APP, app.selection_base)
         self.assertEqual([(True, "universal-patch"), (False, "2:disabled-patch")], app.selection_overrides)
@@ -49,14 +49,14 @@ class AppVersionStateTests(TestCase):
         values["SAMPLE_INCLUDE_PATCH"] = ""
         values["SAMPLE_EXCLUDE_PATCH"] = ""
         with patch("src.app.logger.warning") as warning:
-            app = APP("sample", "com.example", cast("RevancedConfig", config))
+            app = APP("sample", "com.example", cast("BuilderConfig", config))
         self.assertIs(PatchBase.APP, app.selection_base)
         self.assertEqual([], app.selection_overrides)
         warning.assert_called_once()
 
         values["SAMPLE_PATCH_SELECTION"] = "NONE,+other-patch"
         with patch("src.app.logger.warning") as warning:
-            app = APP("sample", "com.example", cast("RevancedConfig", config))
+            app = APP("sample", "com.example", cast("BuilderConfig", config))
         self.assertIs(PatchBase.NONE, app.selection_base)
         self.assertEqual([(True, "other-patch")], app.selection_overrides)
         warning.assert_called_once()
@@ -65,7 +65,7 @@ class AppVersionStateTests(TestCase):
         values.pop("SAMPLE_EXCLUDE_PATCH")
         values["SAMPLE_PATCH_SELECTION"] = "APP,+universal-patch"
         with patch("src.app.logger.warning") as warning:
-            app = APP("sample", "com.example", cast("RevancedConfig", config))
+            app = APP("sample", "com.example", cast("BuilderConfig", config))
         self.assertIs(PatchBase.APP, app.selection_base)
         self.assertEqual([(True, "universal-patch")], app.selection_overrides)
         warning.assert_not_called()
@@ -119,7 +119,7 @@ class AppVersionStateTests(TestCase):
         app.app_version = "latest"
         app.resolved_version = None
         app.download_dl = "https://example.test/YOUTUBE.apk"
-        config = cast("RevancedConfig", SimpleNamespace(temp_folder=Path("apks")))
+        config = cast("BuilderConfig", SimpleNamespace(temp_folder=Path("apks")))
 
         with (
             patch("src.downloader.download.Downloader.direct_download"),
@@ -169,7 +169,7 @@ class AppCachingTests(TestCase):
         app.effective_cli_argsf = "morphe-cli"
         app.patches_dl_list = ["https://github.com/MorpheApp/morphe-patches/releases/latest-prerelease"]
         config = cast(
-            "RevancedConfig",
+            "BuilderConfig",
             SimpleNamespace(cli_temp_folder_name="patch-source-temporary-files", temp_folder=Path("apks")),
         )
 
@@ -191,7 +191,7 @@ class AppCachingTests(TestCase):
         app.package_name = "com.google.android.youtube"
         app.__dict__["_env_version_set"] = True
         app.compatible_versions = set()
-        config = cast("RevancedConfig", SimpleNamespace(disable_caching=False))
+        config = cast("BuilderConfig", SimpleNamespace(disable_caching=False))
         cache = {
             (app.download_source, "latest"): (
                 "YOUTUBE.apk",
@@ -215,7 +215,7 @@ class AppCachingTests(TestCase):
         app.patch_bundles = []
         app.resource = {}
         config = cast(
-            "RevancedConfig",
+            "BuilderConfig",
             SimpleNamespace(disable_caching=True, max_resource_workers=1),
         )
         cached_resources = {"https://example.test/resource.jar": ("cached-tag", "cached.jar")}

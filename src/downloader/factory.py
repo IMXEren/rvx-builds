@@ -17,7 +17,7 @@ from src.downloader.sources import (
 from src.downloader.uptodown import UptoDown
 from src.exceptions import DownloadError
 from src.githosts import host_kind
-lazy from src.config import RevancedConfig
+lazy from src.config import BuilderConfig
 lazy from src.downloader.download import Downloader
 
 
@@ -25,7 +25,7 @@ class DownloaderFactory(object):
     """Downloader Factory."""
 
     @staticmethod
-    def create_downloader(config: RevancedConfig, apk_source: str) -> Downloader:
+    def create_downloader(config: BuilderConfig, apk_source: str) -> Downloader:
         """Returns appropriate downloader.
 
         Args:

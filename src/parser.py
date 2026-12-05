@@ -17,14 +17,14 @@ from src.signals import get_process_cancel_token
 from src.structs.patches import LoadedOption, LoadedOptionValue, LoadedPatchOption, PatchInfo
 from src.utils import possible_archs
 lazy from src.app import APP
-lazy from src.config import RevancedConfig
+lazy from src.config import BuilderConfig
 lazy from src.patches import Patches
 
 
 class Parser(object):
     """Revanced Parser."""
 
-    def __init__(self: Self, patcher: Patches, config: RevancedConfig) -> None:
+    def __init__(self: Self, patcher: Patches, config: BuilderConfig) -> None:
         # list[str] -> list of args for the patch
         # str -> patch name
         self._PATCHES: list[str | list[str]] = []

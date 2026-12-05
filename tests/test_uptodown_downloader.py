@@ -13,7 +13,7 @@ from src.downloader.uptodown import UptoDown
 
 if TYPE_CHECKING:
     from src.app import APP
-    from src.config import RevancedConfig
+    from src.config import BuilderConfig
 
 SOURCE = "https://example-app.en.uptodown.com/android"
 
@@ -68,7 +68,7 @@ class UptodownDownloaderTests(TestCase):
 
     def _downloader(self: Self) -> UptoDown:
         """Build a downloader without the full env config."""
-        return UptoDown(cast("RevancedConfig", SimpleNamespace()))
+        return UptoDown(cast("BuilderConfig", SimpleNamespace()))
 
     def test_specific_version_downloads_signed_file_url(self: Self) -> None:
         """The requested version's file id is exchanged for a signed URL, keeping its archive kind."""

@@ -15,7 +15,7 @@ from src.downloader.apkmirror import ApkMirror
 from src.downloader.sources import APK_MIRROR_BASE_URL
 from src.exceptions import APKMirrorAPKDownloadError, ScrapingError, VersionNotFoundError
 from src.utils import request_header
-lazy from src.config import RevancedConfig
+lazy from src.config import BuilderConfig
 
 if TYPE_CHECKING:
     from src.app import APP
@@ -29,10 +29,10 @@ class _APKMirrorResponse(SimpleNamespace):
     text: str
 
 
-def _config(temp_folder: Path) -> RevancedConfig:
+def _config(temp_folder: Path) -> BuilderConfig:
     """Build the downloader config surface needed before patching out network downloads."""
     return cast(
-        "RevancedConfig",
+        "BuilderConfig",
         # The browser download fallback needs these policy fields without constructing the full env config.
         SimpleNamespace(dry_run=False, temp_folder=temp_folder),
     )

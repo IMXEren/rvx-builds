@@ -11,7 +11,7 @@ from src.exceptions import AppNotFoundError
 from src.patches_gen import convert_command_output_to_json
 from src.structs.patches import CompatiblePackage, OptionInfo, PatchInfo
 lazy from src.app import APP
-lazy from src.config import RevancedConfig
+lazy from src.config import BuilderConfig
 
 
 class Patches(object):
@@ -133,13 +133,13 @@ class Patches(object):
         """
         return Patches.revanced_package_names
 
-    def fetch_patches(self: Self, config: RevancedConfig, app: APP) -> None:
+    def fetch_patches(self: Self, config: BuilderConfig, app: APP) -> None:
         """The function fetches patches from a JSON file.
 
         Parameters
         ----------
-        config : RevancedConfig
-            The `config` parameter is of type `RevancedConfig` and represents the configuration for the
+        config : BuilderConfig
+            The `config` parameter is of type `BuilderConfig` and represents the configuration for the
         application.
         app : APP
             The `app` parameter is of type `APP`. It represents an instance of the `APP` class.
@@ -318,7 +318,7 @@ class Patches(object):
             else:
                 self._process_app_specific_patch(patch, app)
 
-    def __init__(self: Self, config: RevancedConfig, app: APP) -> None:
+    def __init__(self: Self, config: BuilderConfig, app: APP) -> None:
         self.patches_dict: dict[str, list[PatchInfo]] = {"universal_patch": []}
         self.fetch_patches(config, app)
 

@@ -1,4 +1,4 @@
-"""Revanced Configurations."""
+"""Builder configuration."""
 
 from pathlib import Path
 from typing import Self
@@ -10,8 +10,8 @@ from src.githosts import parse_hosts
 from src.utils import default_build, default_cli, default_patches, possible_archs, resource_folder
 
 
-class RevancedConfig(object):
-    """Revanced Configurations."""
+class BuilderConfig(object):
+    """Builder configuration."""
 
     def __init__(self: Self, env: Env) -> None:
         self.env = env

@@ -17,7 +17,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from src.exceptions import DownloadError
-lazy from src.config import RevancedConfig
+lazy from src.config import BuilderConfig
 lazy from src.utils import handle_request_response, request_timeout
 
 
@@ -126,7 +126,7 @@ def registry_hosts() -> dict[str, str]:
     return cast("dict[str, str]", json.loads(Path(__file__).with_name("registry.json").read_text(encoding="utf-8")))
 
 
-def host_kind(url: str, config: RevancedConfig) -> HostKind | None:
+def host_kind(url: str, config: BuilderConfig) -> HostKind | None:
     """Return the release API kind of the host a URL points at, or None when it is not a git host."""
     parts = urlsplit(url.strip())
     if parts.scheme not in {"http", "https"}:
@@ -139,7 +139,7 @@ def host_kind(url: str, config: RevancedConfig) -> HostKind | None:
     return HostKind(kind_name) if kind_name is not None and kind_name in HostKind else None
 
 
-def auth_headers(url: str, config: RevancedConfig) -> dict[str, str]:
+def auth_headers(url: str, config: BuilderConfig) -> dict[str, str]:
     """Return the token header for a URL, sending each token only to the authority it is configured for."""
     authority = urlsplit(url).netloc.lower()
     default_tokens = {
@@ -196,7 +196,7 @@ class GitHost(ABC):
 
     kind: ClassVar[HostKind]
 
-    def __init__(self: Self, url: str, config: RevancedConfig) -> None:
+    def __init__(self: Self, url: str, config: BuilderConfig) -> None:
         parts = urlsplit(url)
         self.url = url
         self.config = config

@@ -14,7 +14,7 @@ from zipfile import ZipFile
 
 from src.apks.repack import get_apk_version
 from src.downloader.download import Downloader
-lazy from src.config import RevancedConfig
+lazy from src.config import BuilderConfig
 
 if TYPE_CHECKING:
     from src.app import APP
@@ -41,10 +41,10 @@ class _BinaryResponse:
         self.closed = True
 
 
-def _config(temp_folder: Path) -> RevancedConfig:
+def _config(temp_folder: Path) -> BuilderConfig:
     """Build only the config fields needed by the direct downloader."""
     return cast(
-        "RevancedConfig",
+        "BuilderConfig",
         # These are the downloader policy fields exercised by the tests without constructing the full env config.
         SimpleNamespace(
             apk_editor="apkeditor.jar",

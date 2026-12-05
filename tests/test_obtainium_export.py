@@ -26,7 +26,7 @@ from src.utils import (
 )
 
 if TYPE_CHECKING:
-    from src.config import RevancedConfig
+    from src.config import BuilderConfig
 
 
 class _Env:
@@ -45,7 +45,7 @@ class _Env:
 
 def _app_with_patch_bundles(second_bundle_version: str) -> APP:
     """Build the minimum APP-shaped object needed to exercise output filename generation."""
-    # APP initialization needs a full RevancedConfig, so allocate an instance and set only fields this method reads.
+    # APP initialization needs a full BuilderConfig, so allocate an instance and set only fields this method reads.
     app = APP.__new__(APP)
     app.app_name = "youtube"
     app.app_version = "20.47.62"
@@ -102,7 +102,7 @@ class ObtainiumExportTests(TestCase):
         """GitHub asset versions retain upstream version and add a per-version revision."""
         with TemporaryDirectory() as temp_dir, chdir(temp_dir):
             config = cast(
-                "RevancedConfig",
+                "BuilderConfig",
                 SimpleNamespace(
                     obtainium_export=True,
                     obtainium_gh_private_export="owner/index",
@@ -135,7 +135,7 @@ class ObtainiumExportTests(TestCase):
         with TemporaryDirectory() as temp_dir, chdir(temp_dir):
             # This config mirrors the runtime fields used by generate_obtainium_export without booting Env.
             config = cast(
-                "RevancedConfig",
+                "BuilderConfig",
                 SimpleNamespace(
                     obtainium_export=True,
                     obtainium_github_tag="release tag",

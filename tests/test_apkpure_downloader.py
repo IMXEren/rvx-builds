@@ -12,7 +12,7 @@ from src.exceptions import VersionNotFoundError
 
 if TYPE_CHECKING:
     from src.app import APP
-    from src.config import RevancedConfig
+    from src.config import BuilderConfig
 
 
 def _build(name: str, code: int, kind: str) -> dict[str, Any]:
@@ -48,7 +48,7 @@ class ApkPureDownloaderTests(TestCase):
 
     def _download(self: Self, app: APP, version: str | None) -> tuple[str, Any]:
         """Run a download with the version list and the file download mocked."""
-        downloader = ApkPure(cast("RevancedConfig", SimpleNamespace()))
+        downloader = ApkPure(cast("BuilderConfig", SimpleNamespace()))
         with (
             patch.object(ApkPure, "_versions", return_value=BUILDS),
             patch.object(downloader, "_download") as download,

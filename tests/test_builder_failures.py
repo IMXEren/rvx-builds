@@ -19,7 +19,7 @@ from src.exceptions import PatchingFailedError
 from src.parser import Parser
 from src.signals import OperationCancelledError
 lazy from src.app import APP
-lazy from src.config import RevancedConfig
+lazy from src.config import BuilderConfig
 lazy from src.patches import Patches
 
 
@@ -116,10 +116,10 @@ def _patch_app() -> APP:
     )
 
 
-def _config(temp_folder: Path = Path("apks")) -> RevancedConfig:
-    """Build the minimum RevancedConfig-shaped object needed by Parser.patch_app."""
+def _config(temp_folder: Path = Path("apks")) -> BuilderConfig:
+    """Build the minimum BuilderConfig-shaped object needed by Parser.patch_app."""
     return cast(
-        "RevancedConfig",
+        "BuilderConfig",
         SimpleNamespace(
             ci_test=False,
             cli_temp_folder_name="patch-source-temporary-files",
@@ -217,7 +217,7 @@ class BuilderFailureTests(TestCase):
 
         with (
             patch("main.Env", return_value=env),
-            patch("main.RevancedConfig", return_value=config),
+            patch("main.BuilderConfig", return_value=config),
             patch("main.Downloader.extra_downloads"),
             patch("main.check_java"),
             patch("main.delete_old_changelog"),
@@ -244,7 +244,7 @@ class BuilderFailureTests(TestCase):
 
         with (
             patch("main.Env", return_value=env),
-            patch("main.RevancedConfig", return_value=config),
+            patch("main.BuilderConfig", return_value=config),
             patch("main.Downloader.extra_downloads"),
             patch("main.check_java"),
             patch("main.delete_old_changelog"),
@@ -281,9 +281,9 @@ class _RecordingExecutor:
         self.events.append("executor-shutdown")
 
 
-def _parallel_config() -> RevancedConfig:
+def _parallel_config() -> BuilderConfig:
     return cast(
-        "RevancedConfig",
+        "BuilderConfig",
         SimpleNamespace(apps=["youtube", "reddit"], max_parallel_apps=2),
     )
 

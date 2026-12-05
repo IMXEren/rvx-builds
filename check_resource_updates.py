@@ -9,7 +9,7 @@ from environs import Env
 from loguru import logger
 
 from main import get_app
-from src.config import RevancedConfig
+from src.config import BuilderConfig
 from src.githosts import host_for
 from src.manager.github import GitHubManager
 from src.metadata import SourceMetadata
@@ -154,7 +154,7 @@ def check_if_build_is_required() -> bool:
     """Read resource version and determine which apps need rebuilding."""
     env = Env()
     env.read_env()
-    config = RevancedConfig(env)
+    config = BuilderConfig(env)
     build_infos: list[AppBuildInfo] = []
     resource_cache: dict[str, tuple[str, str]] = {}
     resource_lock = Lock()
@@ -219,7 +219,7 @@ def check_if_build_is_required() -> bool:
     return False
 
 
-def write_patch_updates_changelog(config: RevancedConfig, apps: list[AppBuildInfo]) -> None:
+def write_patch_updates_changelog(config: BuilderConfig, apps: list[AppBuildInfo]) -> None:
     """Write patch updates changelog."""
     patches_dl_set = {dl for app_obj in apps for dl in app_obj.new_sources}
     metadata_set = {

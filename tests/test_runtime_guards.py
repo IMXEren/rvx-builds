@@ -15,7 +15,7 @@ from unittest.mock import patch
 from src.downloader.apkeep import Apkeep
 from src.exceptions import DownloadError
 from src.utils import _check_version
-lazy from src.config import RevancedConfig
+lazy from src.config import BuilderConfig
 
 if TYPE_CHECKING:
     from src.app import APP
@@ -38,10 +38,10 @@ class _NoCredsEnv:
         return default
 
 
-def _apkeep_config(temp_folder: Path, env: object = None) -> RevancedConfig:
-    """Build the minimum RevancedConfig-shaped object needed by Apkeep."""
+def _apkeep_config(temp_folder: Path, env: object = None) -> BuilderConfig:
+    """Build the minimum BuilderConfig-shaped object needed by Apkeep."""
     return cast(
-        "RevancedConfig",
+        "BuilderConfig",
         SimpleNamespace(
             env=env or _Env(),
             temp_folder=temp_folder,

@@ -24,7 +24,7 @@ from src.exceptions import APKCubeAPKDownloadError, VersionNotFoundError
 
 if TYPE_CHECKING:
     from src.app import APP
-    from src.config import RevancedConfig
+    from src.config import BuilderConfig
 
 SOURCE = "https://apkcube.com/instagram/com.instagram.android"
 OLD_VERSIONS = r"""
@@ -65,7 +65,7 @@ class ApkCubeDownloaderTests(TestCase):
 
     def _downloader(self: Self) -> ApkCube:
         """Build a downloader without the full env config."""
-        return ApkCube(cast("RevancedConfig", SimpleNamespace()))
+        return ApkCube(cast("BuilderConfig", SimpleNamespace()))
 
     def test_targeted_version_code_is_requested_without_the_build_list(self: Self) -> None:
         """The build the patches target is requested directly for a single built arch."""

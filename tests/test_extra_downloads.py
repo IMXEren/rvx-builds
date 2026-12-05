@@ -9,13 +9,13 @@ from unittest import TestCase
 from unittest.mock import call, patch
 
 from src.downloader.download import Downloader
-lazy from src.config import RevancedConfig
+lazy from src.config import BuilderConfig
 
 
-def _config() -> RevancedConfig:
+def _config() -> BuilderConfig:
     """Build only the config fields needed by extra_downloads without constructing the full env."""
     return cast(
-        "RevancedConfig",
+        "BuilderConfig",
         SimpleNamespace(
             extra_download_files=[],
         ),
