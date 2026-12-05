@@ -209,6 +209,9 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
    The ReVanced API `.rvp` endpoint is the default patches source because it provides the binary patch bundle directly.
    <a id="git-hosts"></a>Repository URLs on GitHub, GitLab, Codeberg and Gitea are also supported for resources. The tool
    resolves the release through the host's release API and picks the asset matching the resource's file extension.
+   Release API calls retry rate-limit responses up to three total attempts, respecting `Retry-After` and exhausted
+   quota reset headers. Without usable headers, retries wait 60 then 120 seconds. The cooldown is shared by
+   workers on the same host and can be cancelled. Ordinary permission failures are not retried.
    For self-hosted instances, `GIT_HOSTS` accepts an inline YAML mapping with optional `kind` and `token_env` per host.
    `token_env` names an environment variable, resolved after YAML parsing. Missing or empty variables fail clearly.
    Literal `token` values also work, but cannot be combined with `token_env` in the same entry.

@@ -17,6 +17,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from src.exceptions import DownloadError
+from src.githosts.rate_limit import request_with_rate_limit
 lazy from src.config import BuilderConfig
 lazy from src.utils import handle_request_response, request_timeout
 
@@ -211,7 +212,10 @@ class GitHost(ABC):
     def _get(self: Self, api_url: str) -> requests.Response:
         """Request a release API URL with the host's token."""
         headers = {"Accept": "application/json", **auth_headers(api_url, self.config)}
-        response = requests.get(api_url, headers=headers, timeout=request_timeout)
+        response = request_with_rate_limit(
+            api_url,
+            lambda: requests.get(api_url, headers=headers, timeout=request_timeout),
+        )
         handle_request_response(response, api_url)
         return response
 
