@@ -28,7 +28,7 @@ from src.githosts import (
     host_for,
     parse_hosts,
 )
-from src.githosts.gitlab import LATEST_RELEASE
+from src.githosts.gitlab import LATEST_PRERELEASE, LATEST_RELEASE
 from src.metadata import SourceMetadata
 lazy from src.config import BuilderConfig
 
@@ -245,7 +245,7 @@ class GitlabHostTests(TestCase):
             "https://gitlab.com/group/revanced-cli/releases/latest": ("group/revanced-cli", LATEST_RELEASE),
             "https://gitlab.com/group/revanced-patches/-/releases/latest-prerelease": (
                 "group/revanced-patches",
-                LATEST_RELEASE,
+                LATEST_PRERELEASE,
             ),
         }
         for url, expected in cases.items():
@@ -261,16 +261,88 @@ class GitlabHostTests(TestCase):
             "assets": {"links": [{"name": "revanced-cli.jar", "url": "https://downloads.example.com/artifacts/12345"}]},
         }
         host = GitlabHost("https://gitlab.com/group/revanced-patches", _config(gitlab_pat="glpat"))
-        with patch("src.githosts.base.requests.get", return_value=_response(payload)) as get:
+        with patch("src.githosts.base.requests.get", return_value=_response([payload])) as get:
             release = host.release()
 
         self.assertEqual(
-            "https://gitlab.com/api/v4/projects/group%2Frevanced-patches/releases/permalink/latest",
+            "https://gitlab.com/api/v4/projects/group%2Frevanced-patches/releases"
+            "?order_by=released_at&sort=desc&per_page=100",
             get.call_args.args[0],
         )
         self.assertEqual("glpat", get.call_args.kwargs["headers"]["PRIVATE-TOKEN"])
         self.assertEqual("gitlab.com/group/revanced-patches", release.key)
         self.assertEqual("https://downloads.example.com/artifacts/12345", release.asset(".*jar"))
+
+    def test_latest_filters_prerelease_names_and_tags(self) -> None:
+        """Stable selection excludes development markers in tags and titles."""
+        host = GitlabHost("https://gitlab.com/group/patches/releases/latest", _config())
+        for field in ("tag_name", "name"):
+            for suffix in ("dev", "alpha.2", "beta2", "rc1", "pre", "preview", "snapshot", "NIGHTLY"):
+                candidate = {"tag_name": "v2", field: f"v2-{suffix}"}
+                with patch("src.githosts.base.requests.get", return_value=_response([candidate, {"tag_name": "v1"}])):
+                    self.assertEqual("v1", host.release().tag, (field, suffix))
+
+    def test_native_flag_overrides_heuristic(self) -> None:
+        """Explicit false beats a dev suffix and explicit true beats a stable-looking tag."""
+        host = GitlabHost("https://gitlab.com/group/patches", _config())
+        payload = [{"tag_name": "v3", "prerelease": True}, {"tag_name": "v2-dev", "prerelease": False}]
+        with patch("src.githosts.base.requests.get", return_value=_response(payload)):
+            self.assertEqual("v2-dev", host.release().tag)
+
+    def test_latest_prerelease_includes_both_channels(self) -> None:
+        """The inclusive selector can return either a development or a stable release."""
+        host = GitlabHost("https://gitlab.com/group/patches/releases/latest-prerelease", _config())
+        for tag in ("v2-nightly", "v2"):
+            with patch("src.githosts.base.requests.get", return_value=_response([{"tag_name": tag}])):
+                self.assertEqual(tag, host.release().tag)
+
+    def test_latest_selectors_skip_unpublished_releases(self) -> None:
+        """Neither selector returns drafts, upcoming releases or entries without a tag."""
+        payload = [
+            {"tag_name": "v4", "draft": True},
+            {"tag_name": "v3", "upcoming_release": True},
+            {"name": "missing tag"},
+            {"tag_name": "v1"},
+        ]
+        for selector in ("latest", "latest-prerelease"):
+            host = GitlabHost(f"https://gitlab.com/group/patches/releases/{selector}", _config())
+            with patch("src.githosts.base.requests.get", return_value=_response(payload)):
+                self.assertEqual("v1", host.release().tag)
+
+    def test_latest_walks_pages_of_development_releases(self) -> None:
+        """A page containing only prereleases cannot hide an older stable release."""
+        next_url = "https://gitlab.com/api/v4/projects/group%2Fpatches/releases?page=2"
+        responses = [
+            _response([{"tag_name": "v2-dev"}], {"next": {"url": next_url}}),
+            _response([{"tag_name": "v1"}]),
+        ]
+        with patch("src.githosts.base.requests.get", side_effect=responses) as get:
+            self.assertEqual("v1", GitlabHost("https://gitlab.com/group/patches", _config()).release().tag)
+        self.assertEqual(next_url, get.call_args.args[0])
+
+    def test_no_stable_release_fails_clearly(self) -> None:
+        """An all-prerelease inventory must not silently satisfy a stable selector."""
+        with (
+            patch("src.githosts.base.requests.get", return_value=_response([{"tag_name": "v1-beta"}])),
+            pytest.raises(DownloadError, match="No stable GitLab releases"),
+        ):
+            GitlabHost("https://gitlab.com/group/patches", _config()).release()
+
+    def test_explicit_tag_bypasses_channel_filter(self) -> None:
+        """An explicitly selected prerelease still uses the tagged release endpoint."""
+        host = GitlabHost("https://gitlab.com/group/patches/-/releases/v1-preview", _config())
+        with patch("src.githosts.base.requests.get", return_value=_response({"tag_name": "v1-preview"})) as get:
+            self.assertEqual("v1-preview", host.release().tag)
+        self.assertEqual(
+            "https://gitlab.com/api/v4/projects/group%2Fpatches/releases/v1-preview",
+            get.call_args.args[0],
+        )
+
+    def test_marker_boundaries(self) -> None:
+        """Ordinary names containing marker substrings are not classified as prereleases."""
+        for name in ("device", "previous", "previewer", "snapshotter", "v1beta"):
+            with patch("src.githosts.base.requests.get", return_value=_response([{"tag_name": name}])):
+                self.assertEqual(name, GitlabHost("https://gitlab.com/group/patches", _config()).release().tag)
 
 
 class ResourceDownloadTests(TestCase):

@@ -269,8 +269,10 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
     YOUTUBE_PATCHES_DL=https://github.com/inotia00/revanced-patches/releases/latest-prerelease
    ```
    For above example tool while selecting latest patches will consider pre-releases/beta too.
-   For GitLab, `latest-prerelease` maps to GitLab's latest release because GitLab releases do not expose a separate
-   pre-release flag in the release API.
+   For GitLab, `latest` excludes releases whose tag or title contains a separated `dev`, `alpha`, `beta`, `rc`,
+   `pre`, `preview`, `snapshot` or `nightly` marker. An explicit API prerelease flag takes precedence when present.
+   `latest-prerelease` includes both stable and development releases. Both selectors skip drafts and upcoming
+   releases and select by release date. Explicit release tags bypass this channel filtering.
     ```ini
     YOUTUBE_PATCHES_DL=https://github.com/inotia00/revanced-patches/releases/latest
    ```
