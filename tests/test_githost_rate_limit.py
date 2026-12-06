@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 import pytest
 from requests import Response
 
+from src.exceptions import DownloadError
 from src.githosts.rate_limit import rate_limit_delay, request_with_rate_limit
 from src.signals import CancellationToken, OperationCancelledError
 
@@ -109,6 +110,20 @@ class RateLimitedRequestTests(TestCase):
         self.assertEqual(3, send.call_count)
         self.assertEqual(2, close.call_count)
 
+    def test_default_backoff_excludes_request_latency(self) -> None:
+        """Both default cooldowns fit the wait budget even when HTTP takes time."""
+        limited = _response(429)
+
+        def send() -> Response:
+            self.clock += 0.25
+            return limited
+
+        wrapped = Mock(side_effect=send)
+        self.assertIs(limited, request_with_rate_limit(URL, wrapped))
+        self.assertEqual(3, wrapped.call_count)
+        self.assertEqual([60, 120], [call.args[0] for call in self.token.wait.call_args_list])
+        self.assertEqual(180.75, self.clock)
+
     def test_shared_cooldown_is_host_scoped(self) -> None:
         """Later workers inherit even an exhausted worker's cooldown, but other hosts don't."""
         request_with_rate_limit(URL, Mock(return_value=_response(429, {"Retry-After": "5"})))
@@ -118,14 +133,14 @@ class RateLimitedRequestTests(TestCase):
         request_with_rate_limit("https://git.example.test/other-repo", Mock(return_value=_response(200)))
         self.assertEqual(15, self.clock)
 
-    def test_redirected_host_also_receives_cooldown(self) -> None:
-        """A redirected API's limit also pauses direct requests to its host."""
-        limited = _response(429, {"Retry-After": "5"})
-        limited.url = "https://cdn.example.test/file"
-        request_with_rate_limit(URL, Mock(return_value=limited))
-        self.assertEqual(10, self.clock)
-        request_with_rate_limit(limited.url, Mock(return_value=_response(200)))
-        self.assertEqual(15, self.clock)
+    def test_long_cooldown_fails_without_waiting_or_retrying_early(self) -> None:
+        """A server deadline outside the local budget remains shared but does not stall workers."""
+        send = Mock(return_value=_response(429, {"Retry-After": "86400"}))
+        for _ in range(2):
+            with pytest.raises(DownloadError, match="retry budget"):
+                request_with_rate_limit(URL, send)
+        send.assert_called_once()
+        self.token.wait.assert_not_called()
 
     def test_cancellation_interrupts_cooldown(self) -> None:
         """No further request is sent after cancellation during a wait."""

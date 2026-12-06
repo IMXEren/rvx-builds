@@ -21,6 +21,8 @@ class _Server(ThreadingHTTPServer):
 
     def __init__(self) -> None:
         self.arrivals: dict[str, list[float]] = {}
+        self.slow_started = threading.Event()
+        self.allow_slow = threading.Event()
         super().__init__(("127.0.0.1", 0), _Handler)
 
 
@@ -32,6 +34,9 @@ class _Handler(BaseHTTPRequestHandler):
         server = cast("_Server", self.server)
         arrivals = server.arrivals.setdefault(self.path, [])
         arrivals.append(time.monotonic())
+        if "/team%2Fslow/" in self.path:
+            server.slow_started.set()
+            server.allow_slow.wait(5)
         if "/team%2Fpatches/" in self.path and len(arrivals) == 1:
             self.send_response(429)
             self.send_header("Retry-After", "1")
@@ -59,6 +64,29 @@ class _Token(CancellationToken):
 
 class RateLimitIntegrationTests(TestCase):
     """Release requests share a cooldown without pausing unrelated hosts."""
+
+    def test_healthy_requests_do_not_wait_for_an_inflight_request(self) -> None:
+        """Healthy calls to the same API can finish independently."""
+        server = _Server()
+        server_thread = threading.Thread(target=server.serve_forever)
+        server_thread.start()
+        origin = f"http://127.0.0.1:{server.server_port}"
+        config = cast("BuilderConfig", SimpleNamespace(github_pat=None, gitlab_pat=None, git_hosts={}))
+        try:
+            with patch("src.githosts.rate_limit._hosts", {}), ThreadPoolExecutor(2) as workers:
+                slow = workers.submit(GitlabHost(f"{origin}/team/slow", config).release)
+                try:
+                    self.assertTrue(server.slow_started.wait(3))
+                    fast = workers.submit(GitlabHost(f"{origin}/team/fast", config).release)
+                    self.assertEqual("v1", fast.result(timeout=3).tag)
+                    self.assertFalse(slow.done())
+                finally:
+                    server.allow_slow.set()
+                self.assertEqual("v1", slow.result(timeout=3).tag)
+        finally:
+            server.shutdown()
+            server.server_close()
+            server_thread.join(timeout=5)
 
     def test_parallel_repositories_share_cooldown(self) -> None:
         """A real 429 pauses another repository but not another authority."""
