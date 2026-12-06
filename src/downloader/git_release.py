@@ -24,5 +24,5 @@ class GitRelease(Downloader):
         download_url = release.asset(".*apk") if release else source
         self._download(download_url, file_name=app.app_name)
         if release is not None:
-            update_changelog(release)
+            update_changelog(source, release)
         return app.app_name, download_url

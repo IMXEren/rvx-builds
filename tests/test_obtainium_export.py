@@ -181,9 +181,9 @@ class ChangelogGeneratorTests(TestCase):
             published_at=datetime(2025, 1, 2, tzinfo=UTC),
             source_type=HostKind.GITHUB,
         )
-        changelogs: dict[str, SourceMetadata] = {
-            "revanced/revanced-cli": cli_meta,
-            "revanced/revanced-patches": patches_meta,
+        changelogs = {
+            ("https://github.com/revanced/revanced-cli/releases/latest", "v6.0.0"): cli_meta,
+            ("https://github.com/revanced/revanced-patches/releases/latest", "v5.0.0"): patches_meta,
         }
 
         app_data = {
@@ -195,6 +195,8 @@ class ChangelogGeneratorTests(TestCase):
                 "app_name": "YouTube",
                 "cli_dl": "https://github.com/revanced/revanced-cli/releases/latest",
                 "patches_dl_list": ["https://github.com/revanced/revanced-patches/releases/latest"],
+                "patch_bundles": [{"name": "patches", "version": "v5.0.0"}],
+                "resource": {"cli": {"version": "v6.0.0"}},
             },
         }
 
@@ -240,17 +242,48 @@ class ChangelogGeneratorTests(TestCase):
             published_at=datetime(2025, 1, 2, tzinfo=UTC),
             source_type=HostKind.CODEBERG,
         )
-        with patch.dict("src.utils.changelogs", {"github": github, "codeberg": codeberg}, clear=True):
+        records = {
+            ("https://github.com/owner/patches/releases/latest", "v1"): github,
+            ("https://codeberg.org/owner/patches/releases/latest", "v2"): codeberg,
+        }
+        with patch.dict("src.utils.changelogs", records, clear=True):
             result = generate_per_app_changelog(
                 {
                     "app_dump": {
                         "patches_dl_list": ["https://codeberg.org/owner/patches/releases/latest"],
+                        "patch_bundles": [{"name": "patches", "version": "v2"}],
                         "cli_dl": "https://github.com/owner/patches-extra",
                     },
                 },
             )
         self.assertIn("Codeberg notes", result)
         self.assertNotIn("GitHub notes", result)
+
+    def test_notes_follow_the_downloaded_version_of_the_same_source(self: Self) -> None:
+        """A fresh resolution of latest cannot overwrite the notes of a cached release."""
+        source = "https://github.com/example/patches/releases/latest"
+        records = {
+            (source, tag): SourceMetadata(
+                "example/patches",
+                tag,
+                f"{tag} notes",
+                f"https://github.com/example/patches/releases/tag/{tag}",
+                datetime(2025, 1, 1, tzinfo=UTC),
+                HostKind.GITHUB,
+            )
+            for tag in ("v1", "v2")
+        }
+        with patch.dict("src.utils.changelogs", records, clear=True):
+            notes = generate_per_app_changelog(
+                {
+                    "app_dump": {
+                        "patches_dl_list": [source],
+                        "patch_bundles": [{"name": "patches", "version": "v1"}],
+                    },
+                },
+            )
+        self.assertIn("v1 notes", notes)
+        self.assertNotIn("v2 notes", notes)
 
     def test_generate_per_app_changelog_missing_tool(self: Self) -> None:
         """Tools without changelog data should show 'Changelog not available'."""
@@ -286,6 +319,7 @@ class ChangelogGeneratorTests(TestCase):
             "app_dump": {
                 "app_name": "MultiPatch",
                 "cli_dl": "https://github.com/revanced/revanced-cli/releases/latest",
+                "resource": {"cli": {"version": "v6.0.0"}},
                 "patches_dl_list": [
                     "https://github.com/owner/patches-one/releases/latest",
                     "https://github.com/owner/patches-two/releases/latest",
@@ -293,7 +327,11 @@ class ChangelogGeneratorTests(TestCase):
             },
         }
 
-        with patch.dict("src.utils.changelogs", {"revanced/revanced-cli": meta}, clear=True):
+        with patch.dict(
+            "src.utils.changelogs",
+            {("https://github.com/revanced/revanced-cli/releases/latest", "v6.0.0"): meta},
+            clear=True,
+        ):
             result = generate_per_app_changelog(app_data)
 
         self.assertIn("## revanced/revanced-cli", result)
@@ -319,6 +357,7 @@ class ChangelogGeneratorTests(TestCase):
                     "app_dump": {
                         "app_name": "YouTube",
                         "cli_dl": "https://github.com/revanced/revanced-cli/releases/latest",
+                        "resource": {"cli": {"version": "v6.0.0"}},
                         "patches_dl_list": [],
                     },
                 },
@@ -331,7 +370,11 @@ class ChangelogGeneratorTests(TestCase):
             # Ensure parent directory exists (mkdir in write_per_app_changelogs uses exist_ok without parents)
             Path(temp_dir, "obtainium_sources").mkdir(exist_ok=True)
 
-            with patch.dict("src.utils.changelogs", {"revanced/revanced-cli": meta}, clear=True):
+            with patch.dict(
+                "src.utils.changelogs",
+                {("https://github.com/revanced/revanced-cli/releases/latest", "v6.0.0"): meta},
+                clear=True,
+            ):
                 write_per_app_changelogs(updates_info)
 
             output_path = Path(temp_dir, "obtainium_sources", "changelogs", "YouTube.md")

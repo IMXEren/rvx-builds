@@ -418,7 +418,7 @@ class ResourceDownloadTests(TestCase):
 
         self.assertEqual("v5.0.0", tag)
         self.assertTrue(file_name.endswith(".jar"))
-        update_changelog.assert_called_once_with(release)
+        update_changelog.assert_called_once_with("https://codeberg.org/o/cli", release)
         direct_download.assert_called_once_with(release.asset.return_value, file_name)
 
 

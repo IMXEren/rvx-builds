@@ -424,7 +424,7 @@ class APP(object):
             file_name = APP.generate_filename(url) + extension
         Downloader(config).direct_download(url, file_name)
         if release is not None:
-            update_changelog(release)
+            update_changelog(source, release)
         return release.tag if release else "latest", file_name
 
     def _setup_download_tasks(self: Self) -> list[tuple[str, str, None, str]]:

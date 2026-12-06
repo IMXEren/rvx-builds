@@ -12,7 +12,7 @@ from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeGuard
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import curl_cffi
@@ -72,7 +72,7 @@ session.headers.update(_headers)
 
 updates_file = "updates.json"
 updates_file_url = "https://raw.githubusercontent.com/{github_repository}/{branch_name}/{updates_file}"
-changelogs: dict[str, SourceMetadata] = {}
+changelogs: dict[tuple[str, str], SourceMetadata] = {}
 time_zone = "Asia/Kolkata"
 app_version_key = "app_version"
 patches_versions_key = "patches_versions"
@@ -99,9 +99,21 @@ def update_session_data(user_agent: str | None = None, cookies: list[dict[str, A
         session.cookies.update(to_cookie_jar(cookies))
 
 
-def update_changelog(release: Release) -> None:
-    """Record a resource release for the changelog."""
-    changelogs[release.key] = SourceMetadata.from_release(release)
+def update_changelog(source: str, release: Release) -> None:
+    """Record the release actually resolved for the configured source."""
+    changelogs[source.strip(), release.tag] = SourceMetadata.from_release(release)
+
+
+def patch_changelog_entries(app_dump: dict[str, Any]) -> set[SourceMetadata]:
+    """Find the notes for each downloaded patch bundle, including cached ones."""
+    sources: list[str] = app_dump.get("patches_dl_list", [])
+    versions = {bundle["name"]: bundle["version"] for bundle in app_dump.get("patch_bundles", [])}
+    entries: set[SourceMetadata] = set()
+    for index, source in enumerate(sources, start=1):
+        name = "patches" if len(sources) == 1 else f"patches_{index}"
+        if entry := changelogs.get((source.strip(), versions.get(name, ""))):
+            entries.add(entry)
+    return entries
 
 
 def format_changelog(metadata: SourceMetadata, heading_level: str = "#") -> str:
@@ -131,7 +143,8 @@ def format_changelog(metadata: SourceMetadata, heading_level: str = "#") -> str:
 def write_changelog_to_file(updates_info: dict[str, Any]) -> None:
     """The function `write_changelog_to_file` writes a given changelog json to a file."""
     changelog_doc = ""
-    metadata_list = SourceMetadata.sort_by_latest_release(changelogs.values())
+    records = {entry.html_url: entry for entry in changelogs.values()}
+    metadata_list = SourceMetadata.sort_by_latest_release(records.values())
     for data in metadata_list:
         changelog_doc += format_changelog(data)
     with Path(changelog_file).open("w", encoding="utf_8") as file1:
@@ -147,7 +160,7 @@ def write_changelog_to_file(updates_info: dict[str, Any]) -> None:
         msg = f"Object of type {type(obj).__name__} is not JSON serializable"
         raise TypeError(msg)
 
-    Path(changelog_json_file).write_text(json.dumps(changelogs, default=encoder_default, indent=4) + "\n")
+    Path(changelog_json_file).write_text(json.dumps(records, default=encoder_default, indent=4) + "\n")
     Path(updates_file).write_text(json.dumps(updates_info, indent=4, default=str) + "\n")
 
 
@@ -527,31 +540,12 @@ def generate_per_app_changelog(app_data: dict[str, Any]) -> str:
         lines.append(f"**Build Hash:** {build_hash}")
     lines.append("")
 
-    # Collect all tool URLs (CLI + patches) into a flat list
-    cli_url = app_dump.get("cli_dl", "")
-    patches_urls: list[str] = app_dump.get("patches_dl_list", [])
-    all_urls = [url for url in [*patches_urls, cli_url] if url]
-
-    # Repository paths can be identical on different hosts.
-    remaining = dict(changelogs)
-    matched: list[SourceMetadata] = []
-
-    for url in all_urls:
-        source = urlsplit(url)
-        for key, meta in list(remaining.items()):
-            release = urlsplit(meta.html_url)
-            repo_path = f"/{meta.name}"
-            if source.netloc.lower() == release.netloc.lower() and (
-                source.path.rstrip("/") == repo_path or source.path.startswith(f"{repo_path}/")
-            ):
-                matched.append(meta)
-                del remaining[key]
-                break
-
-    # Sort by release date (latest first)
-    matched.sort(key=lambda m: m.published_at, reverse=True)
-
-    lines.extend(format_changelog(meta, heading_level="##") for meta in matched)
+    matched = patch_changelog_entries(app_dump)
+    cli_url = app_dump.get("cli_dl", "").strip()
+    cli_version = app_dump.get("resource", {}).get("cli", {}).get("version", "")
+    if entry := changelogs.get((cli_url, cli_version)):
+        matched.add(entry)
+    lines.extend(format_changelog(meta, heading_level="##") for meta in SourceMetadata.sort_by_latest_release(matched))
 
     return "\n".join(lines)
 

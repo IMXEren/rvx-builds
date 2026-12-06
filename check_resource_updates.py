@@ -10,12 +10,12 @@ from loguru import logger
 
 from main import get_app
 from src.config import BuilderConfig
-from src.githosts import host_for
 from src.manager.github import GitHubManager
 from src.metadata import SourceMetadata
 from src.utils import (
     default_build,
     format_changelog,
+    patch_changelog_entries,
     patches_dl_list_key,
     patches_versions_key,
     pbundles_norm_hashes_key,
@@ -41,6 +41,7 @@ class AppBuildInfo:
     new_versions: list[str] = field(default_factory=list)
     old_sources: list[str] = field(default_factory=list)
     new_sources: list[str] = field(default_factory=list)
+    releases: set[SourceMetadata] = field(default_factory=set)
 
     def get_summary(self) -> str:
         """Get a human-readable summary of the build reason."""
@@ -204,6 +205,7 @@ def check_if_build_is_required() -> bool:
                 new_versions=new_patches_versions,
                 old_sources=old_patches_sources,
                 new_sources=new_patches_sources,
+                releases=patch_changelog_entries(app_obj.for_dump()),
             )
             build_infos.append(build_info)
             logger.debug(f"{app_name} needs rebuild: {reason.value}")
@@ -214,19 +216,14 @@ def check_if_build_is_required() -> bool:
     if build_infos:
         app_names = [info.app_name for info in build_infos]
         print(f"PATCH_APPS={','.join(app_names)}")  # noqa: T201
-        write_patch_updates_changelog(config, build_infos)
+        write_patch_updates_changelog(build_infos)
         return True
     return False
 
 
-def write_patch_updates_changelog(config: BuilderConfig, apps: list[AppBuildInfo]) -> None:
-    """Write patch updates changelog."""
-    patches_dl_set = {dl for app_obj in apps for dl in app_obj.new_sources}
-    metadata_set = {
-        SourceMetadata.from_release(host.release())
-        for dl in patches_dl_set
-        if (host := host_for(dl, config)) is not None
-    }
+def write_patch_updates_changelog(apps: list[AppBuildInfo]) -> None:
+    """Write notes from the patch releases that were actually downloaded."""
+    metadata_set = {release for app in apps for release in app.releases}
 
     changelog_doc = ""
     changelog_doc_file = "patch-updates.md"
