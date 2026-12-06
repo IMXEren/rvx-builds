@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 
 import pytest
 
-from scripts.update_git_hosts import RegistryPage, fetch_page, normalize, refresh
+from scripts.update_git_hosts import PAGE_SIZES, RegistryPage, fetch_page, normalize, refresh
 
 
 class RegistryResponse(io.StringIO):
@@ -133,12 +133,14 @@ class RegistryRefreshTests(TestCase):
         with TemporaryDirectory() as directory:
             output = Path(directory) / "registry.json"
             output.write_text('{"a.test":"gitea","removed.test":"gitlab"}\n', encoding="utf-8")
+            summary = Path(directory) / "summary.md"
             with (
                 patch("scripts.update_git_hosts.fetch_page", side_effect=pages) as fetch,
                 patch("builtins.print") as report,
             ):
-                refresh(output)
-            self.assertEqual([call(1), call(2)], fetch.call_args_list)
+                refresh(output, summary)
+            self.assertEqual([call(1, PAGE_SIZES[0]), call(2, PAGE_SIZES[0])], fetch.call_args_list)
+            self.assertIn("+ b.test: future\n- removed.test: gitlab\n~ a.test: gitea -> forgejo", summary.read_text())
             self.assertEqual('{"a.test":"forgejo","b.test":"future"}\n', output.read_text(encoding="utf-8"))
             report.assert_called_once_with("2 hosts: 1 added, 1 removed, 1 changed")
             self.assertFalse(output.with_suffix(".tmp").exists())
@@ -152,6 +154,7 @@ class RegistryRefreshTests(TestCase):
             [RegistryPage([], 1, 0)],
             [RegistryPage([], 1, 2)],
             [first, RegistryPage([], 3, 3)],
+            [first, first] * len(PAGE_SIZES),
         ]
         with TemporaryDirectory() as directory:
             output = Path(directory) / "registry.json"
@@ -164,6 +167,20 @@ class RegistryRefreshTests(TestCase):
                 ):
                     refresh(output)
                 self.assertEqual(original, output.read_bytes())
+
+    def test_page_overlap_retries_the_whole_inventory(self) -> None:
+        """An alternate page size can recover a consistent inventory."""
+        first = RegistryPage([{"url": "https://a.test", "kind": "gitea"}], 2, 2)
+        full = RegistryPage([*first.rows, {"url": "https://b.test", "kind": "gitlab"}], 1, 2)
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "registry.json"
+            with patch("scripts.update_git_hosts.fetch_page", side_effect=[first, first, full]) as fetch:
+                refresh(output)
+            self.assertEqual(
+                [call(1, PAGE_SIZES[0]), call(2, PAGE_SIZES[0]), call(1, PAGE_SIZES[1])],
+                fetch.call_args_list,
+            )
+            self.assertEqual({"a.test": "gitea", "b.test": "gitlab"}, json.loads(output.read_text(encoding="utf-8")))
 
     def test_failed_replace_preserves_existing_registry(self) -> None:
         """An interrupted publish cannot truncate the existing registry."""

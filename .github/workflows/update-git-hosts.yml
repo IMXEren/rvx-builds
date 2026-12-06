@@ -19,14 +19,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
       - name: Refresh registry
         id: refresh
-        run: python scripts/update_git_hosts.py
+        run: |
+          report="$RUNNER_TEMP/git-host-registry.md"
+          python scripts/update_git_hosts.py --summary "$report"
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
       - name: Propose registry update
+        id: propose
         env:
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
         run: |
           if git diff --quiet -- src/githosts/registry.json; then exit 0; fi
@@ -38,18 +45,21 @@ jobs:
           git add src/githosts/registry.json
           git -c core.hooksPath=/dev/null commit -m 'chore(githosts): refresh host registry'
           git push --force-with-lease origin "$branch"
-          if ! gh pr list --head "$branch" --json number --jq '.[].number' | grep -q .; then
-            gh pr create --head "$branch" --base '${{ github.event.repository.default_branch }}' \
-              --title 'chore(githosts): refresh host registry' \
-              --body 'Weekly ecosyste.ms host registry refresh. Review host additions, removals and kind changes before merging. This PR is not automatically merged.'
+          report="$RUNNER_TEMP/git-host-registry.md"
+          pr=$(gh pr list --head "$branch" --base "$BASE_BRANCH" --json number --jq '.[0].number // empty')
+          if [ -n "$pr" ]; then
+            gh pr edit "$pr" --body-file "$report"
+          else
+            gh pr create --head "$branch" --base "$BASE_BRANCH" \
+              --title 'chore(githosts): refresh host registry' --body-file "$report"
           fi
       - name: Report refresh failure
-        if: failure() && steps.refresh.outcome == 'failure'
+        if: failure() && (steps.refresh.outcome == 'failure' || steps.propose.outcome == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           title='Git host registry refresh needs review'
-          body="Registry refresh failed. Check for upstream schema changes, incomplete pagination or API failures. The existing registry was not replaced. Logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          body="Registry refresh or PR publication failed. The reviewed registry on the default branch has not changed. Logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           issue=$(gh issue list --search "$title in:title" --json number --jq '.[0].number // empty')
           if [ -n "$issue" ]; then
             gh issue comment "$issue" --body "$body"
