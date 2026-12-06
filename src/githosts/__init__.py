@@ -6,6 +6,7 @@ from src.githosts.base import (
     PROD_HOSTS,
     GitHost,
     HostKind,
+    HostSettings,
     Release,
     auth_headers,
     host_kind,
@@ -16,7 +17,6 @@ from src.githosts.forgejo import ForgejoHost
 from src.githosts.gitea import GiteaHost
 from src.githosts.github import GithubHost
 from src.githosts.gitlab import GitlabHost
-lazy from src.config import BuilderConfig
 
 HOSTS: dict[HostKind, type[GitHost]] = {
     HostKind.GITHUB: GithubHost,
@@ -27,10 +27,14 @@ HOSTS: dict[HostKind, type[GitHost]] = {
 }
 
 
-def host_for(url: str, config: BuilderConfig) -> GitHost | None:
-    """Return the git host a URL points at, or None when it is not a git host."""
+def host_for(url: str, config: HostSettings) -> GitHost | None:
+    """Resolve a repository URL through a known git host."""
+    url = url.strip()
     kind = host_kind(url, config)
-    return HOSTS[kind](url.strip(), config) if kind else None
+    if kind is None:
+        return None
+    host = HOSTS[kind](url, config)
+    return host if host.is_release_source() else None
 
 
 __all__ = [

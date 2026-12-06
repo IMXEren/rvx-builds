@@ -6,20 +6,44 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import StrEnum
-from functools import cache
+from functools import cache, partial
+from http import HTTPStatus
 from pathlib import Path
-from typing import Any, ClassVar, Self, cast
-from urllib.parse import urlsplit
+from typing import Any, ClassVar, Protocol, Self, cast
+from urllib.parse import urljoin, urlsplit
+lazy from collections.abc import Iterator, Mapping
 
 import requests
 from loguru import logger
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from src.exceptions import DownloadError
+from src.exceptions import DownloadError, ScrapingError
 from src.githosts.rate_limit import request_with_rate_limit
-lazy from src.config import BuilderConfig
-lazy from src.utils import handle_request_response, request_timeout
+
+API_TIMEOUT = 60
+MAX_REDIRECTS = 5
+REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+FILE_SUFFIXES = (".apk", ".apkm", ".apks", ".xapk", ".jar", ".rvp", ".mpp", ".zip")
+
+
+def _origin(url: str) -> tuple[str, str | None, int | None]:
+    parts = urlsplit(url)
+    if parts.username is not None:
+        msg = "Origin URL must not include user information"
+        raise ValueError(msg)
+    port = parts.port
+    if port is None:
+        port = {"https": 443, "http": 80}.get(parts.scheme)
+    return parts.scheme, parts.hostname, port
+
+
+def same_origin(first: str, second: str) -> bool:
+    """Compare HTTP origins using their effective ports."""
+    try:
+        return _origin(first) == _origin(second)
+    except ValueError:
+        return False
 
 
 class HostKind(StrEnum):
@@ -54,6 +78,25 @@ class HostConfig:
 
     kind: HostKind | None = None
     token: str | None = field(default=None, repr=False)
+
+
+class HostSettings(Protocol):
+    """The builder configuration fields used by the release client."""
+
+    @property
+    def github_pat(self) -> str | None:
+        """Default GitHub credential."""
+        ...
+
+    @property
+    def gitlab_pat(self) -> str | None:
+        """Default GitLab credential."""
+        ...
+
+    @property
+    def git_hosts(self) -> Mapping[str, HostConfig]:
+        """Host overrides by authority."""
+        ...
 
 
 def parse_hosts(raw: str) -> dict[str, HostConfig]:
@@ -127,8 +170,8 @@ def registry_hosts() -> dict[str, str]:
     return cast("dict[str, str]", json.loads(Path(__file__).with_name("registry.json").read_text(encoding="utf-8")))
 
 
-def host_kind(url: str, config: BuilderConfig) -> HostKind | None:
-    """Return the release API kind of the host a URL points at, or None when it is not a git host."""
+def host_kind(url: str, config: HostSettings) -> HostKind | None:
+    """Look up a release API kind without probing or sending credentials."""
     parts = urlsplit(url.strip())
     if parts.scheme not in {"http", "https"}:
         return None
@@ -137,12 +180,17 @@ def host_kind(url: str, config: BuilderConfig) -> HostKind | None:
     if kind := (settings.kind if settings else None) or DEFAULT_HOSTS.get(authority):
         return kind
     kind_name = registry_hosts().get(authority)
-    return HostKind(kind_name) if kind_name is not None and kind_name in HostKind else None
+    if kind_name is not None:
+        return HostKind(kind_name) if kind_name in HostKind else None
+    return None
 
 
-def auth_headers(url: str, config: BuilderConfig) -> dict[str, str]:
+def auth_headers(url: str, config: HostSettings) -> dict[str, str]:
     """Return the token header for a URL, sending each token only to the authority it is configured for."""
-    authority = urlsplit(url).netloc.lower()
+    parts = urlsplit(url)
+    if parts.scheme != "https":
+        return {}
+    authority = parts.netloc.lower()
     default_tokens = {
         "github.com": config.github_pat,
         "api.github.com": config.github_pat,
@@ -197,7 +245,7 @@ class GitHost(ABC):
 
     kind: ClassVar[HostKind]
 
-    def __init__(self: Self, url: str, config: BuilderConfig) -> None:
+    def __init__(self: Self, url: str, config: HostSettings) -> None:
         parts = urlsplit(url)
         self.url = url
         self.config = config
@@ -209,15 +257,51 @@ class GitHost(ABC):
     def release(self: Self) -> Release:
         """Return the release the URL selects."""
 
+    @abstractmethod
+    def is_release_source(self: Self) -> bool:
+        """Whether this URL selects a repository release rather than a file."""
+
+    @staticmethod
+    def _same_api_origin(api_url: str, link: str) -> str:
+        target = urljoin(api_url, link)
+        if not same_origin(api_url, target):
+            msg = "Release API link leaves the API origin"
+            raise DownloadError(msg, url=api_url)
+        return target
+
+    def _pages(self: Self, first_url: str) -> Iterator[Any]:
+        url: str | None = first_url
+        seen: set[str] = set()
+        while url is not None:
+            if url in seen:
+                msg = "Repeated release API page"
+                raise DownloadError(msg, url=url)
+            seen.add(url)
+            response = self._get(url)
+            yield response.json()
+            link = response.links.get("next", {}).get("url")
+            current = response.url if isinstance(response.url, str) else url
+            url = self._same_api_origin(current, link) if link else None
+
     def _get(self: Self, api_url: str) -> requests.Response:
-        """Request a release API URL with the host's token."""
+        """Follow only redirects within the release API origin."""
         headers = {"Accept": "application/json", **auth_headers(api_url, self.config)}
-        response = request_with_rate_limit(
-            api_url,
-            lambda: requests.get(api_url, headers=headers, timeout=request_timeout),
-        )
-        handle_request_response(response, api_url)
-        return response
+        url = api_url
+        for _ in range(MAX_REDIRECTS + 1):
+            response = request_with_rate_limit(
+                url,
+                partial(requests.get, url, headers=headers, timeout=API_TIMEOUT, allow_redirects=False),
+            )
+            if response.status_code == HTTPStatus.OK:
+                return response
+            link = response.headers.get("Location") if response.status_code in REDIRECT_STATUSES else None
+            if not link:
+                msg = f"Unable to fetch release metadata. Reason: {response.text}"
+                raise ScrapingError(msg, url=url, response=response)
+            response.close()
+            url = self._same_api_origin(api_url, urljoin(url, link))
+        msg = "Too many release API redirects"
+        raise DownloadError(msg, url=api_url)
 
     def _json(self: Self, api_url: str) -> Any:
         """Return the JSON body of a release API URL."""

@@ -133,6 +133,16 @@ class HostRoutingTests(TestCase):
         with pytest.raises(ValueError, match="github, gitlab, gitea, forgejo, codeberg"):
             parse_hosts("{git.example.com: {kind: sourcehut}}")
 
+    def test_file_urls_are_not_release_selectors(self: Self) -> None:
+        """Pinned binary URLs on known hosts must not select the latest release."""
+        for url in (
+            "https://github.com/o/r/releases/download/v1/tools.jar",
+            "https://codeberg.org/o/r/releases/download/v1/tools.jar",
+            "https://gitlab.com/g/r/-/releases/v1/downloads/tools.jar",
+            "https://gitlab.com/g/sub/r/-/raw/v1/patches.mpp",
+        ):
+            self.assertIsNone(host_for(url, _config()), url)
+
     def test_factory_routes_git_hosts_to_the_release_downloader(self: Self) -> None:
         """App sources on any git host download their release APK."""
         for source in ("https://github.com/o/app", "https://codeberg.org/o/app", "https://gitlab.com/g/app"):
@@ -150,6 +160,32 @@ class TokenScopeTests(TestCase):
         self.assertEqual({"PRIVATE-TOKEN": "gl"}, auth_headers("https://gitlab.com/api/v4/projects/1", config))
         self.assertEqual({}, auth_headers("https://example.com/github/gitlab.apk", config))
         self.assertEqual({}, auth_headers("https://gitlab.example.com/api/v4/projects/1", config))
+        self.assertEqual({}, auth_headers("http://gitlab.com/api/v4/projects/1", config))
+
+    def test_api_links_must_keep_the_original_origin(self: Self) -> None:
+        """The release client refuses API URLs outside the expected origin."""
+        host = GitlabHost("https://gitlab.com/g/r", _config(gitlab_pat="synthetic-token"))
+        for response in (
+            MagicMock(status_code=302, headers={"Location": "https://elsewhere.example.test/api"}),
+            _response([], {"next": {"url": "https://elsewhere.example.test/api"}}),
+        ):
+            with (
+                patch("src.githosts.base.requests.get", return_value=response) as get,
+                pytest.raises(DownloadError, match="leaves the API origin"),
+            ):
+                host.release()
+            get.assert_called_once()
+            self.assertFalse(get.call_args.kwargs["allow_redirects"])
+
+    def test_api_redirect_accepts_an_explicit_default_port(self: Self) -> None:
+        """An explicit HTTPS port of 443 does not change the API origin."""
+        host = GitlabHost("https://gitlab.com/g/r", _config(gitlab_pat="synthetic-token"))
+        target = "https://gitlab.com:443/api/v4/projects/g%2Fr/releases"
+        redirect = MagicMock(status_code=302, headers={"Location": target})
+        with patch("src.githosts.base.requests.get", side_effect=[redirect, _response([{"tag_name": "v1"}])]) as get:
+            self.assertEqual("v1", host.release().tag)
+        self.assertEqual(target, get.call_args.args[0])
+        self.assertEqual("synthetic-token", get.call_args.kwargs["headers"]["PRIVATE-TOKEN"])
 
     def test_configured_tokens_use_the_host_kind_header(self: Self) -> None:
         """Inline tokens use PRIVATE-TOKEN for GitLab and bearer authentication otherwise."""
@@ -309,6 +345,12 @@ class GitlabHostTests(TestCase):
             with patch("src.githosts.base.requests.get", return_value=_response(payload)):
                 self.assertEqual("v1", host.release().tag)
 
+    def test_explicit_tags_do_not_conflict_with_channels_or_double_encode(self) -> None:
+        """Reserved names and encoded slashes still select their exact tag."""
+        for path, encoded in (("tag/latest-prerelease", "latest-prerelease"), ("feature%2Fstable", "feature%2Fstable")):
+            host = GitlabHost(f"https://gitlab.com/group/patches/-/releases/{path}", _config())
+            self.assertTrue(host.release_api_url().endswith(f"/releases/{encoded}"))
+
     def test_latest_walks_pages_of_development_releases(self) -> None:
         """A page containing only prereleases cannot hide an older stable release."""
         next_url = "https://gitlab.com/api/v4/projects/group%2Fpatches/releases?page=2"
@@ -347,6 +389,19 @@ class GitlabHostTests(TestCase):
 
 class ResourceDownloadTests(TestCase):
     """Verify resource URLs resolve through their host before downloading."""
+
+    def test_pinned_asset_bypasses_release_lookup(self: Self) -> None:
+        """A known host does not reinterpret an explicit asset URL as a repo."""
+        url = "https://github.com/o/r/releases/download/v1/tools.jar?example=1"
+        with (
+            patch("src.githosts.base.requests.get") as api,
+            patch("src.downloader.download.Downloader.direct_download") as download,
+        ):
+            tag, file_name = APP.download(url, _config(), ".*jar")
+        api.assert_not_called()
+        self.assertEqual("latest", tag)
+        self.assertTrue(file_name.endswith(".jar"))
+        download.assert_called_once_with(url, file_name)
 
     def test_app_download_resolves_the_release_asset(self: Self) -> None:
         """A git host resource downloads the asset its release names and records the changelog."""

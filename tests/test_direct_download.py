@@ -100,6 +100,30 @@ class DirectDownloadTests(TestCase):
         self.assertEqual("application/octet-stream", request_get.call_args.kwargs["headers"]["Accept"])
         self.assertIn("timeout", request_get.call_args.kwargs)
 
+    def test_authenticated_artifact_redirect_keeps_credentials_on_origin(self: Self) -> None:
+        """Cross-origin file delivery does not inherit the release host's headers."""
+        with TemporaryDirectory() as tmp_dir:
+            config = _config(Path(tmp_dir))
+            credentials = {"X-Forge-Credential": "synthetic-token"}
+            redirects = [_BinaryResponse(b""), _BinaryResponse(b"")]
+            for response, location in zip(redirects, ("/next", "https://files.example.test/artifact"), strict=True):
+                response.status_code = 302
+                response.headers["location"] = location
+            success = _BinaryResponse(b"artifact")
+            with (
+                patch("src.downloader.download.auth_headers", return_value=credentials) as auth,
+                patch("src.downloader.download.session.get", side_effect=[*redirects, success]) as get,
+            ):
+                Downloader(config).direct_download("https://git.example.test/artifact.mpp", "artifact")
+            auth.assert_called_once()
+            self.assertEqual(b"artifact", Path(tmp_dir, "artifact").read_bytes())
+            self.assertTrue(all(response.closed for response in redirects))
+            calls = get.call_args_list
+            self.assertIn("X-Forge-Credential", calls[0].kwargs["headers"])
+            self.assertIn("X-Forge-Credential", calls[1].kwargs["headers"])
+            self.assertEqual({"Accept": "application/octet-stream"}, calls[2].kwargs["headers"])
+            self.assertTrue(all(not call.kwargs["allow_redirects"] for call in calls))
+
     def test_existing_partial_file_is_replaced_when_size_does_not_match(self: Self) -> None:
         """Interrupted downloads should be retried instead of treating a partial target as cache-valid."""
         with TemporaryDirectory() as tmp_dir:

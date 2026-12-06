@@ -1,5 +1,6 @@
 """Shared GitHub-shaped release API used by GitHub, Gitea and Forgejo."""
 
+from abc import abstractmethod
 from typing import Self
 from urllib.parse import quote, unquote
 
@@ -7,6 +8,8 @@ from loguru import logger
 
 from src.exceptions import DownloadError
 from src.githosts.base import GitHost, Release
+
+REPO_SEGMENTS = 2
 
 
 class GithubReleaseHost(GitHost):
@@ -16,13 +19,22 @@ class GithubReleaseHost(GitHost):
     # The API maximum, so skipping drafts costs as few requests as possible.
     page_size = 100
 
+    @abstractmethod
     def _api_root(self: Self) -> str:
-        """Return the API root, which GitHub Enterprise serves under `/api/v3`."""
-        return "https://api.github.com" if self.authority == "github.com" else f"{self.origin}/api/v3"
+        """Return the provider's API root."""
+
+    def is_release_source(self: Self) -> bool:
+        """Recognize repository and release-selector URLs, not asset URLs."""
+        tail = self.segments[REPO_SEGMENTS:]
+        return len(self.segments) >= REPO_SEGMENTS and (
+            not tail
+            or tail in (["releases"], ["releases", "latest"], ["releases", "latest-prerelease"])
+            or (tail[:2] == ["releases", "tag"] and bool(tail[2:]))
+        )
 
     def release(self: Self) -> Release:
         """Return the tagged, latest or latest-including-prerelease release of the repository URL."""
-        if len(self.segments) < 2:  # noqa: PLR2004 - owner and repository
+        if len(self.segments) < REPO_SEGMENTS:
             msg = f"Invalid {self.kind} repository URL: {self.url}"
             raise DownloadError(msg)
         repo = f"{self.segments[0]}/{self.segments[1].removesuffix('.git')}"
@@ -52,13 +64,10 @@ class GithubReleaseHost(GitHost):
         The API has no "latest including pre-releases" endpoint, so the listing is walked newest-first.
         """
         first_page = f"{repo_api}/releases?{self.page_size_param}={self.page_size}"
-        api_url: str | None = first_page
-        while api_url:
-            response = self._get(api_url)
+        for page in self._pages(first_page):
             # Drafts have no published tag.
-            published = next((release for release in response.json() if not release["draft"]), None)
+            published = next((release for release in page if not release["draft"]), None)
             if published is not None:
                 return str(published["tag_name"])
-            api_url = response.links.get("next", {}).get("url")
         msg = f"No published releases found for {repo_api}"
         raise DownloadError(msg, url=first_page)

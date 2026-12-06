@@ -7,17 +7,18 @@ from pathlib import Path
 from queue import PriorityQueue
 from time import perf_counter
 from typing import Any, Self
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
 from loguru import logger
 from tqdm import tqdm
-lazy from curl_cffi import Session
+lazy from curl_cffi import Response, Session
 
 from src.apks.repack import get_apk_version, repack_apks
 from src.app import APP
 from src.exceptions import DownloadError
 from src.githosts import auth_headers
+from src.githosts.base import MAX_REDIRECTS, REDIRECT_STATUSES, same_origin
 from src.signals import get_process_cancel_token
 from src.utils import handle_request_response, implement_method, request_timeout, session
 lazy from src.config import BuilderConfig
@@ -54,23 +55,43 @@ class Downloader(object):
         # Some endpoints omit content length, so a non-empty target is the best safe cache signal in that case.
         return not expected_size or existing_size == expected_size
 
-    def _build_download_headers(self: Self, url: str, extra_headers: dict[str, str] | None) -> dict[str, str]:
-        """Build request headers for authenticated and binary artifact downloads."""
-        headers = auth_headers(url, self.config)
-        if urlparse(url).path.lower().endswith((".rvp", ".mpp")):
-            # Patch bundle endpoints can use content negotiation, so direct downloads request raw binary bytes.
+    def _open_download(self: Self, url: str, client: Session, referer: str | None) -> Response:
+        headers = {"Referer": referer} if referer else {}
+        if urlsplit(url).path.lower().endswith((".rvp", ".mpp")):
+            # Patch bundle endpoints can use content negotiation.
             headers["Accept"] = "application/octet-stream"
-        # Caller-supplied headers, such as APKMirror Referer, intentionally override the generic defaults.
-        if extra_headers:
-            headers.update(extra_headers)
-        return headers
+        credentials = auth_headers(url, self.config)
+        if not credentials:
+            return client.get(url, stream=True, headers=headers, timeout=request_timeout)
+        for _ in range(MAX_REDIRECTS + 1):
+            response = client.get(
+                url,
+                stream=True,
+                headers=headers | credentials,
+                timeout=request_timeout,
+                allow_redirects=False,
+            )
+            link = response.headers.get("location") if response.status_code in REDIRECT_STATUSES else None
+            if not link:
+                return response
+            response.close()
+            target = urljoin(url, link)
+            if urlsplit(target).scheme != "https":
+                msg = "Authenticated download redirect requires HTTPS"
+                raise DownloadError(msg, url=url)
+            if not same_origin(url, target):
+                credentials = {}
+            url = target
+        msg = "Too many authenticated download redirects"
+        raise DownloadError(msg, url=url)
 
     def _download(
         self: Self,
         url: str,
         file_name: str,
         http_session: Session | None = None,
-        extra_headers: dict[str, str] | None = None,
+        *,
+        referer: str | None = None,
     ) -> None:
         """Download a file from url to the configured temp folder.
 
@@ -84,9 +105,8 @@ class Downloader(object):
             Optional HTTP session to use for the request. Defaults to the shared
             plain requests.Session. Pass apkmirror_scraper for APKMirror URLs so
             that Cloudflare challenges are solved transparently.
-        extra_headers : dict[str, str] | None
-            Optional additional headers merged on top of the default headers (e.g.
-            a Referer for APKMirror file downloads to satisfy Cloudflare checks).
+        referer : str | None
+            Download page URL when the source requires a Referer header.
         """
         if not url:
             msg = "No url provided to download"
@@ -101,14 +121,12 @@ class Downloader(object):
         # fall back to the module-level plain requests session.
         effective_session = http_session if http_session is not None else session
 
-        response = effective_session.get(
-            url,
-            stream=True,
-            headers=self._build_download_headers(url, extra_headers),
-            # External artifact hosts occasionally hang; bounded requests let CI fail and retry instead of timing out.
-            timeout=request_timeout,
-        )
-        handle_request_response(response, url)
+        response = self._open_download(url, effective_session, referer)
+        try:
+            handle_request_response(response, url)
+        except Exception:
+            response.close()
+            raise
         total = int(response.headers.get("content-length", 0))
 
         if not self.config.disable_caching:

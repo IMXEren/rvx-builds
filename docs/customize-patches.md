@@ -191,8 +191,8 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
    `/apks` folder with names `youtube.apk` & `youtube_music.apk` (apk naming format - `<APP_NAME>.apk`) respectively.
 6. <a id="personal-access-token"></a>If you run script again & again. You might hit GitHub/GitLab API limits.
     In that case you can provide your Personal Access Tokens by adding secrets `GITHUB_PAT` and `GITLAB_PAT` in `[custom GitHub secrets](extras.md#custom-secrets)`.
-    `GITHUB_PAT` is only sent to github.com and `GITLAB_PAT` only to gitlab.com. Tokens for any other git host go in
-    `GIT_HOSTS` as inline YAML settings. Each token is only sent to its own host.
+    `GITHUB_PAT` is sent only to `github.com` and `api.github.com`, and `GITLAB_PAT` only to `gitlab.com`. Tokens for
+    other git hosts go in `GIT_HOSTS`. Tokens are sent only over HTTPS and never forwarded to a different origin.
 
    ```ini
     GIT_HOSTS='{codeberg.org: {token_env: CODEBERG_ORG_PAT}, git.example.com: {kind: forgejo, token_env: GIT_EXAMPLE_COM_PAT}}'
@@ -209,6 +209,7 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
    The ReVanced API `.rvp` endpoint is the default patches source because it provides the binary patch bundle directly.
    <a id="git-hosts"></a>Repository URLs on GitHub, GitLab, Codeberg and Gitea are also supported for resources. The tool
    resolves the release through the host's release API and picks the asset matching the resource's file extension.
+   A direct file URL is downloaded as written without selecting a release or looking up release notes.
    Release API calls retry rate-limit responses up to three total attempts, respecting `Retry-After` and exhausted
    quota reset headers. Without usable headers, retries wait 60 then 120 seconds. The cooldown is shared by
    workers on the same host and can be cancelled. The wait budget is 180 seconds, not counting time spent

@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from threading import Lock
 from typing import TYPE_CHECKING, Any, NamedTuple, Self
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from loguru import logger
@@ -239,7 +239,7 @@ class APP(object):
             # Apps without patch bundles still need deterministic temp names when custom profiles use temp flags.
             return str(self.effective_cli_argsf)
 
-        parsed_url = urlparse(self.patches_dl_list[0])
+        parsed_url = urlsplit(self.patches_dl_list[0])
         path_parts = [part for part in parsed_url.path.split("/") if part]
         if parsed_url.netloc == "github.com" and len(path_parts) > 1:
             # GitHub patch sources are best identified by owner and repository rather than release path details.
@@ -413,19 +413,19 @@ class APP(object):
         """
         from src.downloader.download import Downloader  # noqa: PLC0415
 
-        url = url.strip()
-        tag = "latest"
-        if host := host_for(url, config):
-            release = host.release()
-            update_changelog(release)
-            tag, url = release.tag, release.asset(assets_filter)
-        elif url.startswith("local://"):
-            return tag, url.split("/")[-1]
+        source = url.strip()
+        if source.startswith("local://"):
+            return "latest", source.split("/")[-1]
+        host = host_for(source, config)
+        release = host.release() if host else None
+        url = release.asset(assets_filter) if release else source
         if not file_name:
-            extension = pathlib.Path(url).suffix
+            extension = pathlib.Path(urlsplit(url).path).suffix
             file_name = APP.generate_filename(url) + extension
         Downloader(config).direct_download(url, file_name)
-        return tag, file_name
+        if release is not None:
+            update_changelog(release)
+        return release.tag if release else "latest", file_name
 
     def _setup_download_tasks(self: Self) -> list[tuple[str, str, None, str]]:
         """Setup download tasks for CLI and patch bundles."""

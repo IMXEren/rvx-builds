@@ -5,7 +5,6 @@ from typing import Any, Self
 from loguru import logger
 
 from src.downloader.download import Downloader
-from src.exceptions import DownloadError
 from src.githosts import host_for
 from src.utils import update_changelog
 lazy from src.app import APP
@@ -19,12 +18,11 @@ class GitRelease(Downloader):
         if self.config.dry_run:
             logger.debug(f"Skipping download of {app.app_name}. File already exists or dry running.")
             return app.app_name, f"local://{app.app_name}"
-        host = host_for(app.download_source, self.config)
-        if host is None:
-            msg = f"{app.download_source} is not a git host repository"
-            raise DownloadError(msg, url=app.download_source)
-        release = host.release()
-        update_changelog(release)
-        download_url = release.asset(".*apk")
+        source = app.download_source.strip()
+        host = host_for(source, self.config)
+        release = host.release() if host else None
+        download_url = release.asset(".*apk") if release else source
         self._download(download_url, file_name=app.app_name)
+        if release is not None:
+            update_changelog(release)
         return app.app_name, download_url

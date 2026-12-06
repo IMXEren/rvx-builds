@@ -91,7 +91,7 @@ class ApkMirror(Downloader):
                 self._download(
                     download_url,
                     file_name,
-                    extra_headers={"Referer": link},
+                    referer=link,
                 )
                 return file_name, download_url
         msg = f"Unable to extract force download for {app}"
