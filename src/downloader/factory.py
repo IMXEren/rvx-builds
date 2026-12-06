@@ -16,7 +16,7 @@ from src.downloader.sources import (
 )
 from src.downloader.uptodown import UptoDown
 from src.exceptions import DownloadError
-from src.githosts import host_kind
+from src.githosts import host_for, host_kind
 lazy from src.config import BuilderConfig
 lazy from src.downloader.download import Downloader
 
@@ -45,6 +45,8 @@ class DownloaderFactory(object):
             return ApkCube(config)
         if apk_source.startswith(APKEEP):
             return Apkeep(config)
+        if host_for(apk_source, config) is not None:
+            return GitRelease(config)
         msg = "No download factory found."
         raise DownloadError(msg, url=apk_source)
 

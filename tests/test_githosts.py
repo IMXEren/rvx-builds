@@ -97,7 +97,8 @@ class HostRoutingTests(TestCase):
         self.assertIsInstance(host_for("https://gitlab.com/g/p", config), GitlabHost)
         self.assertIsInstance(host_for("https://codeberg.org/o/r", config), CodebergHost)
         self.assertIsInstance(host_for("https://gitea.com/o/r", config), GiteaHost)
-        self.assertIsNone(host_for("https://gitlab.example.com/g/p", config))
+        with patch("src.githosts.probe._identify", return_value=(None, None)):
+            self.assertIsNone(host_for("https://gitlab.example.com/g/p", config))
         self.assertIsNone(host_for("https://api.revanced.app/v5/patches.rvp", config))
         self.assertIsNone(host_for("local://patches.mpp", config))
 

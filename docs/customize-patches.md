@@ -221,8 +221,11 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
    The kind can be `github` (GitHub Enterprise),
    `gitlab`, `gitea`, `forgejo` or `codeberg`. Explicit settings override the built-in public hosts, followed by the
    bundled ecosyste.ms registry. Omitting `kind` keeps that lookup, including for token-only entries.
-   Unknown hosts and unsupported registry kinds do not select a git host downloader. Keys must be exact hosts
-   (or host:port), not wildcards. JSON syntax also works.
+   For an unknown repository host, the builder checks the GitHub Enterprise, GitLab, Gitea and Forgejo APIs
+   anonymously. Confirmed results and definitive misses are cached per origin for the run. Temporary
+   failures can be retried after a cooldown. Direct file URLs and known unsupported kinds are not probed. Set `kind` explicitly if an instance hides its API or needs a different kind. Codeberg is
+   recognized as a built-in host, while self-hosted instances running its software are detected as Forgejo.
+   Keys must be exact hosts (or host:port), not wildcards. JSON syntax also works.
    Quoted multiline YAML is supported in `.env` too:
 
    ```ini

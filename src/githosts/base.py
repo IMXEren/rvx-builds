@@ -20,6 +20,7 @@ from ruamel.yaml.error import YAMLError
 
 from src.exceptions import DownloadError, ScrapingError
 from src.githosts.rate_limit import request_with_rate_limit
+lazy from src.githosts.probe import detected_kind
 
 API_TIMEOUT = 60
 MAX_REDIRECTS = 5
@@ -182,7 +183,7 @@ def host_kind(url: str, config: HostSettings) -> HostKind | None:
     kind_name = registry_hosts().get(authority)
     if kind_name is not None:
         return HostKind(kind_name) if kind_name in HostKind else None
-    return None
+    return detected_kind(f"{parts.scheme}://{authority}")
 
 
 def auth_headers(url: str, config: HostSettings) -> dict[str, str]:
