@@ -17,6 +17,16 @@ class SecretStr:
         """Keep container representations masked too."""
         return f"SecretStr({str(self)!r})"
 
+    def __eq__(self, other: object) -> bool:
+        """Preserve value comparisons for wrapped credentials."""
+        if not isinstance(other, SecretStr):
+            return NotImplemented
+        return self._value == other._value
+
+    def __hash__(self) -> int:
+        """Hash the wrapped value consistently with equality."""
+        return hash(self._value)
+
     def get_secret_value(self) -> str:
         """Return the original text for an explicit consumer."""
         return self._value

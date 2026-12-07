@@ -6,6 +6,7 @@ from typing import Self
 lazy from environs import Env
 
 from src.githosts import parse_hosts
+from src.structs.secret import SecretStr
 from src.utils import default_build, default_patches, resource_folder
 
 
@@ -18,8 +19,8 @@ class BuilderConfig(object):
         self.temp_folder = Path(self.temp_folder_name)
         self.ci_test = env.bool("CI_TEST", False)
         self.existing_downloaded_apks = env.list("EXISTING_DOWNLOADED_APKS", [])
-        self.github_pat = env.str("GITHUB_PAT", None)
-        self.gitlab_pat = env.str("GITLAB_PAT", None)
+        self.github_pat = SecretStr(github_pat) if (github_pat := env.str("GITHUB_PAT", None)) else None
+        self.gitlab_pat = SecretStr(gitlab_pat) if (gitlab_pat := env.str("GITLAB_PAT", None)) else None
         self.git_hosts = parse_hosts(env.str("GIT_HOSTS", "{}"))
         self.dry_run = env.bool("DRY_RUN", False)
         self.global_cli_dl = env.str("GLOBAL_CLI_DL", "")

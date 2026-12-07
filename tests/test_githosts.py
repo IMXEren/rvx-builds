@@ -30,6 +30,7 @@ from src.githosts import (
 )
 from src.githosts.gitlab import LATEST_PRERELEASE, LATEST_RELEASE
 from src.metadata import SourceMetadata
+from src.structs.secret import SecretStr
 lazy from src.config import BuilderConfig
 
 
@@ -54,8 +55,8 @@ def _config(
                     },
                 ),
             ),
-            github_pat=github_pat,
-            gitlab_pat=gitlab_pat,
+            github_pat=SecretStr(github_pat) if github_pat is not None else None,
+            gitlab_pat=SecretStr(gitlab_pat) if gitlab_pat is not None else None,
             dry_run=False,
             temp_folder=Path("apks"),
         ),
@@ -431,7 +432,7 @@ class InlineHostConfigTests(TestCase):
         yaml = '{git.example.com: {kind: forgejo, token: "synthetic-token"}, codeberg.org: {}}'
         hosts = parse_hosts(yaml)
         self.assertEqual(HostKind.FORGEJO, hosts["git.example.com"].kind)
-        self.assertEqual("synthetic-token", hosts["git.example.com"].token)
+        self.assertEqual(SecretStr("synthetic-token"), hosts["git.example.com"].token)
         self.assertIsNone(hosts["codeberg.org"].kind)
         self.assertEqual(
             hosts,
@@ -472,8 +473,21 @@ class InlineHostConfigTests(TestCase):
 
         from src.config import BuilderConfig  # noqa: PLC0415
 
-        with patch.dict("os.environ", {"GIT_HOSTS": '{git.example.com: {kind: gitlab, token: "synthetic-token"}}'}):
+        env = {
+            "GITHUB_PAT": "synthetic-github-pat",
+            "GITLAB_PAT": "synthetic-gitlab-pat",
+            "GIT_HOSTS": '{git.example.com: {kind: gitlab, token: "synthetic-token"}, github.com: {token: ""}}',
+        }
+        with patch.dict("os.environ", env):
             config = BuilderConfig(Env())
+        for token in (config.github_pat, config.gitlab_pat, config.git_hosts["git.example.com"].token):
+            self.assertIsInstance(token, SecretStr)
+            self.assertEqual("**********", str(token))
+            self.assertNotIn("synthetic", repr(token))
+        self.assertEqual({}, auth_headers("https://github.com/o/r", config))
+        github_headers = auth_headers("https://api.github.com/x", config)
+        self.assertEqual({"Authorization": "Bearer synthetic-github-pat"}, github_headers)
+        self.assertEqual({"PRIVATE-TOKEN": "synthetic-gitlab-pat"}, auth_headers("https://gitlab.com/api/v4/x", config))
         self.assertEqual({"PRIVATE-TOKEN": "synthetic-token"}, auth_headers("https://git.example.com/api/v4/x", config))
 
     def test_multiline_dotenv(self) -> None:
@@ -493,8 +507,8 @@ class InlineHostConfigTests(TestCase):
             """)))
         hosts = parse_hosts(values["GIT_HOSTS"] or "")
         self.assertEqual(HostKind.FORGEJO, hosts["git.example.com"].kind)
-        self.assertEqual("synthetic-token", hosts["git.example.com"].token)
-        self.assertEqual("synthetic-codeberg-token", hosts["codeberg.org"].token)
+        self.assertEqual(SecretStr("synthetic-token"), hosts["git.example.com"].token)
+        self.assertEqual(SecretStr("synthetic-codeberg-token"), hosts["codeberg.org"].token)
 
     def test_token_env_preserves_secret_characters(self) -> None:
         """Secret contents cannot change the YAML mapping and stay out of repr."""
@@ -502,7 +516,7 @@ class InlineHostConfigTests(TestCase):
         with patch.dict("os.environ", {"GIT_EXAMPLE_COM_PAT": value}):
             hosts = parse_hosts("{git.example.com: {kind: forgejo, token_env: GIT_EXAMPLE_COM_PAT}}")
         self.assertEqual(["git.example.com"], list(hosts))
-        self.assertEqual(value, hosts["git.example.com"].token)
+        self.assertEqual(SecretStr(value), hosts["git.example.com"].token)
         self.assertNotIn(value, repr(hosts))
 
     def test_token_env_rejects_missing_empty_and_conflicts(self) -> None:

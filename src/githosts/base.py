@@ -20,6 +20,7 @@ from ruamel.yaml.error import YAMLError
 
 from src.exceptions import DownloadError, ScrapingError
 from src.githosts.rate_limit import request_with_rate_limit
+from src.structs.secret import SecretStr
 lazy from src.githosts.probe import detected_kind
 
 API_TIMEOUT = 60
@@ -78,19 +79,19 @@ class HostConfig:
     """Explicit settings for one authority."""
 
     kind: HostKind | None = None
-    token: str | None = field(default=None, repr=False)
+    token: SecretStr | None = field(default=None, repr=False)
 
 
 class HostSettings(Protocol):
     """The builder configuration fields used by the release client."""
 
     @property
-    def github_pat(self) -> str | None:
+    def github_pat(self) -> SecretStr | None:
         """Default GitHub credential."""
         ...
 
     @property
-    def gitlab_pat(self) -> str | None:
+    def gitlab_pat(self) -> SecretStr | None:
         """Default GitLab credential."""
         ...
 
@@ -144,7 +145,7 @@ def _host_settings(settings: dict[str, Any]) -> HostConfig:
     return HostConfig(kind=kind, token=token)
 
 
-def _host_token(settings: dict[str, Any]) -> str | None:
+def _host_token(settings: dict[str, Any]) -> SecretStr | None:
     """Resolve secret references only after parsing YAML."""
     if "token" in settings and "token_env" in settings:
         msg = "GIT_HOSTS cannot specify both token and token_env"
@@ -162,7 +163,7 @@ def _host_token(settings: dict[str, Any]) -> str | None:
     if token is not None and not isinstance(token, str):
         msg = "GIT_HOSTS token must be a string"
         raise TypeError(msg)
-    return token
+    return SecretStr(token) if token is not None else None
 
 
 @cache
@@ -199,11 +200,11 @@ def auth_headers(url: str, config: HostSettings) -> dict[str, str]:
     }
     settings = config.git_hosts.get(authority)
     token = settings.token if settings and settings.token is not None else default_tokens.get(authority)
-    if not token:
+    if token is None or not (raw := token.get_secret_value()):
         return {}
     if host_kind(url, config) is HostKind.GITLAB:
-        return {"PRIVATE-TOKEN": token}
-    return {"Authorization": f"Bearer {token}"}
+        return {"PRIVATE-TOKEN": raw}
+    return {"Authorization": f"Bearer {raw}"}
 
 
 @dataclass(frozen=True, slots=True)
