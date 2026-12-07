@@ -10,7 +10,7 @@ from typing import Any, Self
 from unittest import TestCase
 from unittest.mock import patch
 
-from scripts.status_check import _build_v5_list_patches_command, _compatible_apps_from_patches, _write_missing_apps_file
+from scripts.status_check import _compatible_apps_from_patches, _list_v5_patches, _write_missing_apps_file
 
 
 class StatusCheckV5Tests(TestCase):
@@ -18,15 +18,20 @@ class StatusCheckV5Tests(TestCase):
 
     def test_v5_list_patches_command_uses_bundle_flags(self: Self) -> None:
         """ReVanced CLI v6 requires explicit patch bundle and bypass flags for API-hosted `.rvp` files."""
-        command = _build_v5_list_patches_command(Path("revanced-cli.jar"), Path("patches.rvp"))
+        listing = "INFO: Index: 0\nName: Demo\nDescription: Example\nEnabled: true\n"
+        with patch("src.patchers.java_listing.run_command_and_capture_output", return_value=listing) as run:
+            (patch_row,) = _list_v5_patches(Path("revanced-cli.jar"), Path("patches.rvp"))
+        command = run.call_args.args[0]
 
         self.assertEqual("java", command[0])
         self.assertIn("list-patches", command)
-        self.assertIn("--packages", command)
-        self.assertIn("--versions", command)
+        self.assertIn("--packages=true", command)
+        self.assertIn("--versions=true", command)
         self.assertIn("-p", command)
         self.assertIn("patches.rvp", command)
         self.assertIn("-b", command)
+        self.assertTrue({"--index", "--descriptions", "--universal-patches"}.isdisjoint(command))
+        self.assertEqual((0, "Example"), (patch_row["cli_index"], patch_row["description"]))
 
     def test_compatible_apps_are_collected_from_parser_shape(self: Self) -> None:
         """Parsed v5 patch metadata stores compatible package names under each package object."""

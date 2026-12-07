@@ -14,6 +14,7 @@ from src.downloader.download import Downloader
 from src.downloader.morphe_resolver import resolve_download_page
 from src.downloader.sources import APK_MIRROR_BASE_URL
 from src.exceptions import APKMirrorAPKDownloadError, ScrapingError, VersionNotFoundError
+from src.patchers import patcher_for
 from src.utils import (
     apkmirror_status_check,
     handle_request_response,
@@ -145,8 +146,7 @@ class ApkMirror(Downloader):
 
     def extract_download_link_for_app(self: Self, page: str, app: APP) -> tuple[str, str]:
         """Extract the APKMirror download link using the app's patcher profile."""
-        # Morphe's APKM support is profile-specific, so only Morphe apps preserve APKMirror bundles as `.apkm`.
-        preserve_bundle = app.effective_cli_argsf == "morphe-cli"
+        preserve_bundle = ".apkm" in patcher_for(app.effective_cli_argsf).split_inputs
         return self._extract_download_link(page, app.app_name, preserve_bundle=preserve_bundle)
 
     def get_download_page(self: Self, main_page: str, version_codes: Collection[int] = ()) -> str:

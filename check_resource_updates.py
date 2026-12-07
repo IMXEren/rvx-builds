@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from threading import Lock
+from typing import TYPE_CHECKING
 
 from environs import Env
 from loguru import logger
@@ -20,6 +21,9 @@ from src.utils import (
     patches_versions_key,
     pbundles_norm_hashes_key,
 )
+
+if TYPE_CHECKING:
+    from src.app import ResourceCache
 
 
 class BuildReason(Enum):
@@ -157,7 +161,7 @@ def check_if_build_is_required() -> bool:
     env.read_env()
     config = BuilderConfig(env)
     build_infos: list[AppBuildInfo] = []
-    resource_cache: dict[str, tuple[str, str]] = {}
+    resource_cache: ResourceCache = {}
     resource_lock = Lock()
     github_manager = GitHubManager(env)
 

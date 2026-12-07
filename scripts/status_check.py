@@ -11,7 +11,6 @@ import turbohtml
 from google_play_scraper import app as gplay_app
 from google_play_scraper.exceptions import GooglePlayScraperException
 
-from src.cli_args import CLI_PROFILES, append_cli_argument
 from src.downloader.sources import (
     APK_MIRROR_BASE_URL,
     APK_MIRROR_PACKAGE_URL,
@@ -24,8 +23,8 @@ from src.exceptions import (
     BuilderError,
     DownloadError,
 )
+from src.patchers.revanced import ReVancedPatcher
 from src.patches import Patches
-from src.patches_gen import parse_text_to_json, run_command_and_capture_output
 from src.utils import apkmirror_status_check, handle_request_response, request_header, request_timeout
 
 no_of_col = 4
@@ -78,29 +77,9 @@ def _current_revanced_patches_download_url() -> str:
     return str(response.json()["download_url"])
 
 
-def _build_v5_list_patches_command(cli_file: Path, patches_file: Path) -> list[str]:
-    """Build the ReVanced CLI command that expands a v5 `.rvp` bundle into patch metadata."""
-    list_patches_args = CLI_PROFILES["revanced-cli"]["list_patches"]
-    command = ["java", "-jar", str(cli_file), *list_patches_args["CMD"]]
-
-    # Keep the emitted fields aligned with the existing parser's expected ReVanced-family output.
-    for key in ("INDEX", "PACKAGES", "UNIVERSAL", "VERSIONS", "OPTIONS", "DESCRIPTIONS"):
-        append_cli_argument(command, list_patches_args.get(key, []))
-
-    # Status check needs every compatible package, so no package-name filter is emitted here.
-    append_cli_argument(command, list_patches_args.get("FILTER_PACKAGE_NAME", []))
-    append_cli_argument(command, list_patches_args["PATCHES"], [str(patches_file)])
-    append_cli_argument(command, list_patches_args["PATCHES_POST"])
-
-    return command
-
-
 def _list_v5_patches(cli_file: Path, patches_file: Path) -> list[dict[Any, Any]]:
-    """List and parse patch metadata from the downloaded v5 patch bundle."""
-    output = run_command_and_capture_output(_build_v5_list_patches_command(cli_file, patches_file))
-    patches = parse_text_to_json(output)
-    # ReVanced CLI may emit non-patch lines, so the status check keeps only parser-confirmed patch entries.
-    return sorted((patch for patch in patches if patch["name"] is not None), key=lambda patch: patch["name"])
+    """List patch metadata through the ReVanced backend."""
+    return ReVancedPatcher.list_patches(cli_file, patches_file, ReVancedPatcher.list_args).patches
 
 
 def _fetch_v5_patches() -> list[dict[Any, Any]]:

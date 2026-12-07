@@ -3,6 +3,7 @@
 # Cache policy bugs can silently reuse stale artifacts, so these tests exercise the public resource path.
 # ruff: noqa: PT009
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
@@ -12,7 +13,8 @@ from unittest.mock import Mock, patch
 
 from src._bundle_selector import PatchBase
 from src.apks.version_fallback import VersionFallback
-from src.app import APP
+from src.app import APP, ApkDownloadCache, ResourceCache, ResourceKey
+from src.patchers import DEFAULT_CLI_PROFILE, BundleAssetFilter, patcher_for
 
 if TYPE_CHECKING:
     from src.config import BuilderConfig
@@ -119,11 +121,16 @@ class AppVersionStateTests(TestCase):
         app.app_version = "latest"
         app.resolved_version = None
         app.download_dl = "https://example.test/YOUTUBE.apk"
-        config = cast("BuilderConfig", SimpleNamespace(temp_folder=Path("apks")))
+        app.effective_cli_argsf = "revanced-cli"
+        config = cast(
+            "BuilderConfig",
+            SimpleNamespace(temp_folder=Path("apks"), dry_run=False, repack_split_apks=False),
+        )
 
         with (
             patch("src.downloader.download.Downloader.direct_download"),
-            patch("src.app.get_apk_version", return_value="20.51.39") as apk_version,
+            patch("src.downloader.download.Downloader.convert_to_apk", return_value="YOUTUBE.apk"),
+            patch("src.downloader.download.get_apk_version", return_value="20.51.39") as apk_version,
         ):
             app.download_apk_for_patching(config, {}, Lock())
 
@@ -188,12 +195,13 @@ class AppCachingTests(TestCase):
         app.resolved_version = None
         app.download_dl = ""
         app.download_source = "https://example.test/youtube"
+        app.effective_cli_argsf = "revanced-cli"
         app.package_name = "com.google.android.youtube"
         app.__dict__["_env_version_set"] = True
         app.compatible_versions = set()
-        config = cast("BuilderConfig", SimpleNamespace(disable_caching=False))
-        cache = {
-            (app.download_source, "latest"): (
+        config = cast("BuilderConfig", SimpleNamespace(disable_caching=False, existing_downloaded_apks=[]))
+        cache: ApkDownloadCache = {
+            (app.download_source, "latest", frozenset()): (
                 "YOUTUBE.apk",
                 "https://example.test/YOUTUBE.apk",
                 "20.51.39",
@@ -206,11 +214,76 @@ class AppCachingTests(TestCase):
         self.assertEqual("20.51.39", app.resolved_version)
         self.assertEqual("YOUTUBE.apk", app.download_file_name)
 
+    def test_apk_cache_separates_different_split_policies(self: Self) -> None:
+        """Merged APKs cannot mask split inputs, and equal policies share a cache key."""
+        app = APP.__new__(APP)
+        app.app_name = "YOUTUBE"
+        app.app_version = "latest"
+        app.download_dl = ""
+        app.download_source = "https://example.test/youtube"
+        app.__dict__["_env_version_set"] = True
+        app.effective_cli_argsf = "revanced-cli"
+        merged_key = app.get_download_cache_key()
+        cache = {merged_key: ("YOUTUBE.apk", "https://example.test/YOUTUBE.apk", "20.51.39")}
+        config = cast("BuilderConfig", SimpleNamespace(disable_caching=False, existing_downloaded_apks=[]))
+
+        app.effective_cli_argsf = "morphe-cli"
+        morphe_key = app.get_download_cache_key()
+        downloader = Mock()
+        downloader.download.return_value = ("YOUTUBE.apkm", "https://example.test/YOUTUBE.apkm")
+        with patch("src.downloader.factory.DownloaderFactory.create_downloader", return_value=downloader):
+            app.download_apk_for_patching(config, cache, Lock())
+        self.assertEqual("YOUTUBE.apkm", app.download_file_name)
+        self.assertEqual({merged_key, morphe_key}, set(cache))
+
+        app.effective_cli_argsf = "reseam-cli"
+        self.assertNotIn(app.get_download_cache_key(), cache)
+        with patch.object(type(patcher_for("reseam-cli")), "split_inputs", morphe_key[2]):
+            self.assertEqual(morphe_key, app.get_download_cache_key())
+
+    def test_resource_cache_separates_filters_and_reuses_equal_requests(self: Self) -> None:
+        """Apps sharing a release can require different assets without duplicate fetches."""
+        config = cast(
+            "BuilderConfig",
+            SimpleNamespace(disable_caching=False, max_resource_workers=2, temp_folder=Path("apks")),
+        )
+        url = "https://example.test/org/repo/releases/latest"
+        apps = []
+        for profile in ("revanced-cli", "reseam-cli", "revanced-cli"):
+            app = APP.__new__(APP)
+            app.effective_cli_argsf = profile
+            app._cli_profile_override = profile  # noqa: SLF001
+            app.cli_dl = url
+            app.patches_dl_list = [url]
+            app.patch_bundles = []
+            app.resource = {}
+            apps.append(app)
+        cache: ResourceCache = {}
+        locks: dict[ResourceKey, Lock] = {}
+        cache_lock, locks_lock = Lock(), Lock()
+
+        def download(_url: str, _config: BuilderConfig, asset_filter: str | BundleAssetFilter) -> tuple[str, str]:
+            return "v1", str(asset_filter)
+
+        with patch.object(APP, "download", side_effect=download) as get, ThreadPoolExecutor() as workers:
+            futures = [
+                workers.submit(app.download_patch_resources, config, cache, cache_lock, locks, locks_lock)
+                for app in apps
+            ]
+            for future in futures:
+                future.result()
+        self.assertEqual(4, get.call_count)
+        self.assertEqual(apps[0].resource, apps[2].resource)
+        self.assertNotEqual(apps[0].resource["cli"], apps[1].resource["cli"])
+        self.assertNotEqual(apps[0].resource["patches"], apps[1].resource["patches"])
+
     def test_disabled_resource_cache_downloads_and_leaves_shared_cache_unchanged(self: Self) -> None:
         """Disabled cache mode should resolve resources freshly without mutating shared cache state."""
         app = APP.__new__(APP)
         # The public resource downloader only needs these initialized fields for this cache-policy path.
         app.cli_dl = "https://example.test/resource.jar"
+        app.effective_cli_argsf = DEFAULT_CLI_PROFILE
+        app._cli_profile_override = DEFAULT_CLI_PROFILE  # noqa: SLF001
         app.patches_dl_list = []
         app.patch_bundles = []
         app.resource = {}
@@ -218,12 +291,12 @@ class AppCachingTests(TestCase):
             "BuilderConfig",
             SimpleNamespace(disable_caching=True, max_resource_workers=1),
         )
-        cached_resources = {"https://example.test/resource.jar": ("cached-tag", "cached.jar")}
+        cached_resources: ResourceCache = {("https://example.test/resource.jar", ".*jar"): ("cached-tag", "cached.jar")}
 
         with patch("src.app.APP.download", return_value=("v1.0.0", "resource.jar")) as download:
             app.download_patch_resources(config, cached_resources, Lock(), {}, Lock())
 
         download.assert_called_once_with("https://example.test/resource.jar", config, ".*jar")
-        expected_cache = {"https://example.test/resource.jar": ("cached-tag", "cached.jar")}
+        expected_cache = {("https://example.test/resource.jar", ".*jar"): ("cached-tag", "cached.jar")}
         self.assertEqual(expected_cache, cached_resources)
         self.assertEqual({"file_name": "resource.jar", "version": "v1.0.0"}, app.resource["cli"])

@@ -4,20 +4,25 @@
 # unittest keeps this test consistent with the existing test suite dependencies.
 # ruff: noqa: PT009
 
+import os
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Self, cast
+from typing import Self, cast
 from unittest import TestCase
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from src.apks.repack import get_apk_version
-from src.downloader.download import Downloader
-lazy from src.config import BuilderConfig
+import pytest
+from environs import Env
 
-if TYPE_CHECKING:
-    from src.app import APP
+from src.apks.repack import get_apk_version
+from src.app import APP
+from src.config import BuilderConfig
+from src.downloader.download import Downloader
+from src.exceptions import DownloadError
 
 
 class _BinaryResponse:
@@ -170,13 +175,196 @@ class DirectDownloadTests(TestCase):
             self.assertEqual([], list(Path(tmp_dir).glob(".patches.rvp.*.part")))
             self.assertTrue(response.closed)
 
+    def test_opaque_direct_url_detects_and_repacks_native_splits(self: Self) -> None:
+        """A split download without a URL extension still takes the native input path."""
+        payload = BytesIO()
+        with ZipFile(payload, "w") as bundle:
+            bundle.writestr("base.apk", b"base")
+            bundle.writestr("split_config.en.apk", b"language")
+        app = cast(
+            "APP",
+            SimpleNamespace(
+                app_name="demo",
+                download_dl="https://example.test/download?asset=123",
+                app_version="1.0",
+                effective_cli_argsf="reseam-cli",
+            ),
+        )
+        with TemporaryDirectory() as directory:
+            config = _config(Path(directory))
+            config.repack_split_apks = True
+            config.device_spec.write_text('{"screenDensity":450,"supportedAbis":["arm64-v8a"]}', encoding="utf-8")
+            response = _BinaryResponse(payload.getvalue())
+            with (
+                patch("src.downloader.download.session.get", return_value=response),
+                patch("src.apks.merge.subprocess.run") as editor,
+            ):
+                file_name = Downloader(config).download_direct_apk(app)
+            self.assertEqual("demo.apk-repack.apks", Path(file_name).name)
+            with ZipFile(config.temp_folder / file_name) as prepared:
+                self.assertEqual(["base.apk", "split_config.en.apk"], prepared.namelist())
+            editor.assert_not_called()
+
+    def test_opaque_direct_download_keeps_raw_splits_across_backends(self) -> None:
+        """A merge must not feed the next backend a prepared APK in place of the raw response."""
+        payload = BytesIO()
+        with ZipFile(payload, "w") as bundle:
+            bundle.writestr("base.apk", b"base")
+        app = cast(
+            "APP",
+            SimpleNamespace(
+                app_name="demo",
+                download_dl="https://example.test/download",
+                app_version="1.0",
+                effective_cli_argsf="revanced-cli",
+            ),
+        )
+
+        def merge_apk(_editor: Path, _source: Path, output: Path) -> None:
+            _write_zip(output, ["AndroidManifest.xml"])
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            old = root / "demo.apk"
+            _write_zip(old, ["AndroidManifest.xml"])
+            old_apk = old.read_bytes()
+            response, cache_response = (_BinaryResponse(payload.getvalue()) for _ in range(2))
+            response.headers = cache_response.headers = {}
+            downloader = Downloader(_config(root))
+            with (
+                patch("src.downloader.download.session.get", side_effect=[response, cache_response]),
+                patch("src.downloader.download.merge_split_apks", side_effect=merge_apk) as merge,
+            ):
+                merged = root / downloader.download_direct_apk(app)
+                app.effective_cli_argsf = "reseam-cli"
+                native = root / downloader.download_direct_apk(app)
+            merge.assert_called_once()
+            raw = merge.call_args.args[1]
+            self.assertNotEqual(raw, merged)
+            self.assertEqual(old_apk, old.read_bytes())
+            self.assertEqual(payload.getvalue(), raw.read_bytes())
+            self.assertEqual(payload.getvalue(), native.read_bytes())
+            self.assertEqual(".apks", native.suffix)
+
+    def test_existing_apk_uses_documented_filename_and_never_discovers_source(self) -> None:
+        """Local APKs can be built without configured mirrors, even for unknown apps."""
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {"EXISTING_DOWNLOADED_APKS": "demo"}):
+            config = BuilderConfig(Env())
+            config.temp_folder = Path(directory)
+            local = config.temp_folder / "demo.apk"
+            _write_zip(local, ["AndroidManifest.xml"])
+            app = APP("demo", "app.demo", config)
+            with (
+                patch("src.downloader.factory.DownloaderFactory.discover_source") as discover,
+                patch("src.downloader.download.get_apk_version", return_value="2.1") as version,
+            ):
+                app.download_apk_for_patching(config, {}, Lock())
+            discover.assert_not_called()
+            version.assert_called_once_with(local)
+            self.assertEqual(
+                ("demo.apk", "local://demo.apk", "2.1"),
+                (app.download_file_name, app.download_dl, app.resolved_version),
+            )
+
+    def test_existing_misnamed_split_keeps_original(self) -> None:
+        """A native patcher receives the split suffix without moving the supplied APK."""
+        env = {"EXISTING_DOWNLOADED_APKS": "demo", "DEMO_CLI_ARGSF": "reseam-cli"}
+        with TemporaryDirectory() as directory, patch.dict(os.environ, env):
+            config = BuilderConfig(Env())
+            config.temp_folder = Path(directory)
+            original = config.temp_folder / "demo.apk"
+            _write_zip(original, ["base.apk", "split_config.en.apk"])
+            before = original.read_bytes()
+            app = APP("demo", "app.demo", config)
+            with patch("src.downloader.download.get_apk_version", return_value="2.1"):
+                app.download_apk_for_patching(config, {}, Lock())
+            self.assertEqual(Path("prepared-apks/demo.apk.apks"), Path(app.download_file_name))
+            self.assertEqual(before, original.read_bytes())
+            self.assertEqual(before, (config.temp_folder / app.download_file_name).read_bytes())
+
+    def test_zip_named_standalone_apk_is_not_merged(self) -> None:
+        """The contents identify a standalone APK regardless of its source or filename."""
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = root / "demo.zip"
+            _write_zip(original, ["AndroidManifest.xml", "assets/embedded.apk"])
+            payload = original.read_bytes()
+            config = _config(root)
+            config.repack_split_apks = True
+            config.device_spec.touch()
+            downloader = Downloader(config)
+            url = "https://example.test/demo.zip"
+            for backend in ("revanced-cli", "morphe-cli", "reseam-cli"):
+                with self.subTest(backend=backend):
+                    app = cast("APP", SimpleNamespace(app_name="demo", effective_cli_argsf=backend))
+                    with (
+                        patch.object(downloader, "latest_version", return_value=(original.name, url)),
+                        patch("src.downloader.download.get_apk_version", return_value="1.0"),
+                        patch("src.downloader.download.repack_apks") as repack,
+                        patch("src.downloader.download.merge_split_apks") as merge,
+                    ):
+                        config.existing_downloaded_apks = ["demo"]
+                        name, source = downloader.download("latest", app)
+                        self.assertEqual("local://demo.zip", source)
+                        config.existing_downloaded_apks = []
+                        self.assertEqual((name, url), downloader.download("latest", app))
+                    repack.assert_not_called()
+                    merge.assert_not_called()
+                    self.assertEqual(Path("prepared-apks/demo.zip.apk"), Path(name))
+                    self.assertEqual(payload, (root / name).read_bytes())
+                    self.assertEqual(payload, original.read_bytes())
+
+    def test_existing_invalid_apk_is_not_renamed_by_apkeditor(self) -> None:
+        """A local APK without a manifest or nested APKs is not a split archive."""
+        with TemporaryDirectory() as directory:
+            config = _config(Path(directory))
+            config.existing_downloaded_apks = ["demo"]
+            original = config.temp_folder / "demo.apk"
+            _write_zip(original, ["unexpected.txt"])
+            app = cast("APP", SimpleNamespace(app_name="demo", effective_cli_argsf="revanced-cli"))
+            with patch("src.apks.merge.subprocess.run") as editor:
+                result = Downloader(config).download("latest", app)
+            editor.assert_not_called()
+            self.assertEqual(("demo.apk", "local://demo.apk"), result)
+            self.assertTrue(original.is_file())
+
+    def test_existing_split_merge_does_not_shadow_original_on_next_build(self) -> None:
+        """Prepared output uses a different name from any local discovery candidate."""
+        with TemporaryDirectory() as directory:
+            config = _config(Path(directory))
+            config.existing_downloaded_apks = ["demo"]
+            original = config.temp_folder / "demo.apks"
+            _write_zip(original, ["base.apk"])
+            app = cast("APP", SimpleNamespace(app_name="demo", effective_cli_argsf="revanced-cli"))
+            downloader = Downloader(config)
+            with (
+                patch("src.apks.merge.subprocess.run") as editor,
+                patch("src.downloader.download.get_apk_version", return_value=None),
+            ):
+                result = downloader.download("latest", app)
+                (config.temp_folder / result[0]).write_bytes(b"merged")
+                self.assertEqual(result, downloader.download("latest", app))
+            self.assertEqual(Path("prepared-apks/demo.apks-merged.apk"), Path(result[0]))
+            self.assertEqual("local://demo.apks", result[1])
+            self.assertEqual(2, editor.call_count)
+            self.assertTrue(original.is_file())
+
+    def test_missing_existing_apk_reports_expected_path(self) -> None:
+        """A missing local input fails rather than falling back to an internet search."""
+        with TemporaryDirectory() as directory:
+            config = _config(Path(directory))
+            config.existing_downloaded_apks = ["demo"]
+            app = cast("APP", SimpleNamespace(app_name="demo"))
+            with pytest.raises(DownloadError, match=r"Local APK not found: .*demo\.apk"):
+                Downloader(config).download("latest", app)
+
     def test_convert_to_apk_keeps_real_apk_without_apkeditor(self: Self) -> None:
         """A proper APK should not be passed through APKEditor just because APKs are zip archives."""
         with TemporaryDirectory() as tmp_dir:
             config = _config(Path(tmp_dir))
             _write_zip(Path(tmp_dir, "youtube.apk"), ["AndroidManifest.xml", "resources.arsc"])
 
-            with patch("src.downloader.download.subprocess.run") as subprocess_run:
+            with patch("src.apks.merge.subprocess.run") as subprocess_run:
                 output_file = Downloader(config).convert_to_apk("youtube.apk")
 
         self.assertEqual("youtube.apk", output_file)
@@ -189,14 +377,14 @@ class DirectDownloadTests(TestCase):
             app_archive = Path(tmp_dir, "youtube_music.apk")
             _write_zip(app_archive, ["base.apk", "split_config.arm64_v8a.apk"])
 
-            with patch("src.downloader.download.subprocess.run") as subprocess_run:
+            with patch("src.apks.merge.subprocess.run") as subprocess_run:
                 output_file = Downloader(config).convert_to_apk("youtube_music.apk")
 
             command = subprocess_run.call_args.args[0]
-
-        self.assertEqual("youtube_music.apk", output_file)
-        self.assertIn(f"{tmp_dir}/youtube_music.xapk", command)
-        self.assertIn(f"{tmp_dir}/youtube_music.apk", command)
+            self.assertTrue(app_archive.is_file())
+        self.assertEqual(Path("prepared-apks/youtube_music.apk-merged.apk"), Path(output_file))
+        self.assertIn(str(app_archive), command)
+        self.assertIn(str(Path(tmp_dir) / output_file), command)
 
     def test_download_uses_apk_manifest_when_latest_source_does_not_resolve_version(self: Self) -> None:
         """A downloaded manifest is the final concrete-version fallback for opaque latest URLs."""

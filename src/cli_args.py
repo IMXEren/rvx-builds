@@ -1,20 +1,13 @@
-"""CLI argument profiles and override parsing helpers."""
+"""Shared CLI argument templates and override parsing."""
 
 from __future__ import annotations
 
 import shlex
-from copy import deepcopy
 from typing import Final
 
 from loguru import logger
 
 POSITIONAL_ARG: Final[str] = "__POSITIONAL__"
-
-DEFAULT_CLI_PROFILE: Final[str] = "revanced-cli"
-
-KEYSTORE_ALIAS_ARG: Final[str] = "--keystore-entry-alias=alias"
-KEYSTORE_ENTRY_PASSWORD_ARG: Final[str] = "--keystore-entry-password=ReVanced"  # noqa: S105
-KEYSTORE_PASSWORD_ARG: Final[str] = "--keystore-password=ReVanced"  # noqa: S105
 
 LIST_PATCHES_KEYS: Final[set[str]] = {
     "CMD",
@@ -34,7 +27,9 @@ PATCH_KEYS: Final[set[str]] = {
     "CMD",
     "CONTINUE_ON_ERROR",
     "DISABLED",
+    "DISABLED_INDEX",
     "ENABLED",
+    "ENABLED_INDEX",
     "EXCLUSIVE",
     "EXTRA_FLAGS",
     "FORCE",
@@ -49,106 +44,6 @@ PATCH_KEYS: Final[set[str]] = {
     "STRIPLIBS",
     "TEMPORARY_FILES_PATH",
     "BYTECODE_MODE",
-}
-
-# These defaults intentionally match the existing builder behavior for current stable users.
-DEFAULT_LIST_PATCHES_ARGS: Final[dict[str, list[str]]] = {
-    "CMD": ["list-patches"],
-    "DESCRIPTIONS": ["--descriptions"],
-    # Filter flag is optional and should not be emitted unless the user explicitly overrides it.
-    "FILTER_PACKAGE_NAME": [],
-    "INDEX": ["--index"],
-    "OPTIONS": ["--options"],
-    "PACKAGES": ["--packages"],
-    "PATCHES": ["-p"],
-    "PATCHES_POST": ["-b"],
-    "UNIVERSAL": ["--universal-patches"],
-    "VERSIONS": ["--versions"],
-}
-
-# These defaults intentionally match the existing patch invocation and keep old-key signing behavior compatible.
-DEFAULT_PATCH_ARGS: Final[dict[str, list[str]]] = {
-    "APK": [POSITIONAL_ARG],
-    "CMD": ["patch"],
-    # ReVanced CLI docs do not currently advertise this Morphe-only flag, so keep it opt-in here.
-    "CONTINUE_ON_ERROR": [],
-    "DISABLED": ["-d"],
-    "ENABLED": ["-e"],
-    "EXCLUSIVE": ["--exclusive"],
-    # Always appended so users can pass flags without a dedicated key.
-    "EXTRA_FLAGS": [],
-    "FORCE": ["--force"],
-    "KEYSTORE": ["--keystore"],
-    "KEYSTORE_OLD": [
-        KEYSTORE_ALIAS_ARG,
-        KEYSTORE_ENTRY_PASSWORD_ARG,
-        KEYSTORE_PASSWORD_ARG,
-    ],
-    "OPTIONS": ["-O"],
-    "OUTPUT": ["-o"],
-    "PATCHES": ["-p"],
-    # ReVanced v6 requires verification companion flags for every patches file group.
-    "PATCHES_POST": ["-b"],
-    "PURGE": ["--purge"],
-    "RIP_LIB": [],
-    "STRIPLIBS": [],
-    # ReVanced patch exposes `-t`, so each parallel app gets its own temporary files directory.
-    "TEMPORARY_FILES_PATH": ["-t"],
-    "BYTECODE_MODE": [],
-}
-
-# Profile map centralizes known CLI families so users can switch format with one env variable.
-CLI_PROFILES: Final[dict[str, dict[str, dict[str, list[str]]]]] = {
-    # The primary ReVanced profile uses the current flag-based command shape.
-    "revanced-cli": {
-        "list_patches": deepcopy(DEFAULT_LIST_PATCHES_ARGS),
-        "patch": deepcopy(DEFAULT_PATCH_ARGS),
-    },
-    "morphe-cli": {
-        # Morphe list-patches requires explicit patch bundle flags instead of positional files.
-        "list_patches": {
-            "CMD": ["list-patches"],
-            "DESCRIPTIONS": [],
-            # Filter flag is optional and should not be emitted unless the user explicitly overrides it.
-            "FILTER_PACKAGE_NAME": [],
-            "INDEX": ["-i"],
-            "OPTIONS": ["-o"],
-            "PACKAGES": ["-p"],
-            "PATCHES": ["--patches"],
-            "PATCHES_POST": [],
-            "UNIVERSAL": ["-u"],
-            "VERSIONS": ["-v"],
-        },
-        # Morphe patch supports striplibs and keeps most names aligned with revanced-cli.
-        "patch": {
-            "APK": [POSITIONAL_ARG],
-            "CMD": ["patch"],
-            # Morphe can skip failed individual patches so one bad optional patch does not abort the whole app.
-            "CONTINUE_ON_ERROR": ["--continue-on-error"],
-            "DISABLED": ["-d"],
-            "ENABLED": ["-e"],
-            "EXCLUSIVE": ["--exclusive"],
-            "EXTRA_FLAGS": [],
-            "FORCE": ["--force"],
-            "KEYSTORE": ["--keystore"],
-            "KEYSTORE_OLD": [
-                KEYSTORE_ALIAS_ARG,
-                KEYSTORE_ENTRY_PASSWORD_ARG,
-                KEYSTORE_PASSWORD_ARG,
-            ],
-            "OPTIONS": ["-O"],
-            "OUTPUT": ["-o"],
-            "PATCHES": ["-p"],
-            "PATCHES_POST": [],
-            "PURGE": [],
-            "RIP_LIB": [],
-            "STRIPLIBS": ["--striplibs"],
-            # Morphe otherwise uses `/app/morphe-temporary-files`, which parallel apps can delete mid-patch.
-            "TEMPORARY_FILES_PATH": ["-t"],
-            # Follows default bytecode-mode
-            "BYTECODE_MODE": [],
-        },
-    },
 }
 
 
@@ -185,62 +80,6 @@ def parse_arg_overrides(raw_overrides: str | None, allowed_keys: set[str]) -> di
         parsed_overrides[normalized_key] = shlex.split(value.strip())
 
     return parsed_overrides
-
-
-def resolve_cli_profile(profile_name: str | None) -> dict[str, dict[str, list[str]]]:
-    """Resolve CLI profile by name and fallback to default profile when unknown."""
-    # We normalize to lowercase so env values are case-insensitive for users.
-    selected_profile = (profile_name or DEFAULT_CLI_PROFILE).strip().lower()
-
-    # We fallback safely when profile is unknown to preserve existing working behavior.
-    if selected_profile not in CLI_PROFILES:
-        logger.warning(
-            f"Unknown CLI argument profile `{selected_profile}`. Falling back to `{DEFAULT_CLI_PROFILE}`.",
-        )
-        selected_profile = DEFAULT_CLI_PROFILE
-
-    # We return a deep copy so downstream merging cannot mutate shared constants.
-    return deepcopy(CLI_PROFILES[selected_profile])
-
-
-def fill_in_default_args(from_defaults: dict[str, list[str]], into_args: dict[str, list[str]]) -> dict[str, list[str]]:
-    """Fill in missing keys from defaults to ensure all expected keys are present."""
-    merged_args = from_defaults.copy()
-    merged_args.update(into_args)
-    return merged_args
-
-
-def merge_cli_arg_maps(
-    profile_name: str | None,
-    global_overrides: tuple[str | None, str | None],
-    app_overrides: tuple[str | None, str | None] = (None, None),
-    app_profile_name: str | None = None,
-) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """Resolve and merge global/app CLI argument maps."""
-    # We unpack override tuples explicitly so call sites stay compact and lint-friendly.
-    global_lp_overrides, global_p_overrides = global_overrides
-    # We unpack app overrides explicitly so app-level precedence handling remains straightforward.
-    app_lp_overrides, app_p_overrides = app_overrides
-    # We first resolve the global profile because it defines the base map all overrides build upon.
-    profile_maps = resolve_cli_profile(profile_name)
-    list_patches_args = profile_maps["list_patches"]
-    patch_args = profile_maps["patch"]
-
-    # When app profile is provided, we switch base maps first and still apply global/app overrides after that.
-    if app_profile_name:
-        app_profile_maps = resolve_cli_profile(app_profile_name)
-        list_patches_args = app_profile_maps["list_patches"]
-        patch_args = app_profile_maps["patch"]
-
-    # Global overrides are applied first so app overrides can intentionally take precedence.
-    list_patches_args.update(parse_arg_overrides(global_lp_overrides, LIST_PATCHES_KEYS))
-    patch_args.update(parse_arg_overrides(global_p_overrides, PATCH_KEYS))
-
-    # App overrides are applied last to honor app-level configuration precedence.
-    list_patches_args.update(parse_arg_overrides(app_lp_overrides, LIST_PATCHES_KEYS))
-    patch_args.update(parse_arg_overrides(app_p_overrides, PATCH_KEYS))
-
-    return list_patches_args, patch_args
 
 
 def _format_template_arg(template: str, value: str | None = None) -> list[str]:

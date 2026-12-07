@@ -53,7 +53,6 @@ request_header = {
     "Authorization": "Basic YXBpLWFwa3VwZGF0ZXI6cm01cmNmcnVVakt5MDRzTXB5TVBKWFc4",
     "Content-Type": "application/json",
 }
-default_cli = "https://github.com/revanced/revanced-cli/releases/latest"
 # Prefer ReVanced's API-hosted patch bundle because it exposes the `.rvp` file directly without relying on
 # release pages whose asset metadata may be unavailable or may only contain source archives.
 default_patches = "https://api.revanced.app/v5/patches.rvp"

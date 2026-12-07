@@ -25,7 +25,7 @@ lazy from src.githosts.probe import detected_kind
 API_TIMEOUT = 60
 MAX_REDIRECTS = 5
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
-FILE_SUFFIXES = (".apk", ".apkm", ".apks", ".xapk", ".jar", ".rvp", ".mpp", ".zip")
+FILE_SUFFIXES = (".apk", ".apkm", ".apks", ".xapk", ".jar", ".rvp", ".mpp", ".reseam", ".exe", ".zip")
 
 
 def _origin(url: str) -> tuple[str, str | None, int | None]:

@@ -1,6 +1,5 @@
 """Class to represent apk to be patched."""
 
-import concurrent.futures
 import hashlib
 import pathlib
 import zipfile
@@ -14,25 +13,38 @@ from zoneinfo import ZoneInfo
 from loguru import logger
 
 from src._bundle_selector import parse_patch_selection
-from src.apks.repack import get_apk_version
-from src.cli_args import merge_cli_arg_maps
 from src.downloader.sources import APKEEP, apk_sources
 from src.exceptions import BuilderError, DownloadError, PatchingFailedError
 from src.githosts import host_for
 from src.jars.normalize import normalize_jar_hash
-from src.utils import pbundles_norm_hashes, slugify, time_zone, update_changelog
+from src.patchers import (
+    DEFAULT_CLI_PROFILE,
+    BundleAssetFilter,
+    bundle_profile,
+    configured_cli_profile,
+    merge_cli_arg_maps,
+    patcher_for,
+)
+from src.structs.secret import SecretStr
+from src.utils import pbundles_norm_hashes, possible_archs, slugify, time_zone, update_changelog
 lazy from src.config import BuilderConfig
 
 if TYPE_CHECKING:
     from src.apks.version_sorter import VersionCodes
 
 
-class _DownloadLockState(NamedTuple):
-    """Shared state for per-URL download deduplication."""
+type ApkDownloadKey = tuple[str, str, frozenset[str]]
+type ApkDownloadCache = dict[ApkDownloadKey, tuple[str, str, str]]
+type ResourceKey = tuple[str, str | BundleAssetFilter]
+type ResourceCache = dict[ResourceKey, tuple[str, str]]
 
-    resource_cache: dict[str, tuple[str, str]]
+
+class _DownloadLockState(NamedTuple):
+    """Shared state for release asset download deduplication."""
+
+    resource_cache: ResourceCache
     resource_lock: Lock
-    resource_dl_locks: dict[str, Lock]
+    resource_dl_locks: dict[ResourceKey, Lock]
     resource_dl_locks_lock: Lock
 
 
@@ -79,9 +91,10 @@ class APP(object):
         self.patch_bundles: list[dict[str, str]] = []  # Store multiple patch bundles
         self.no_of_patches: int = 0
         self.keystore_name = config.env.str(f"{app_name}_KEYSTORE_FILE_NAME".upper(), config.global_keystore_name)
-        self.archs_to_build = config.env.list(f"{app_name}_ARCHS_TO_BUILD".upper(), config.global_archs_to_build)
+        self.target_abis: list[str] | None = config.env.list(f"{key}_ARCHS_TO_BUILD", config.global_archs_to_build)
+        self.archs_to_build = possible_archs if self.target_abis is None else self.target_abis
         self.options_file = config.env.str(f"{app_name}_OPTIONS_FILE".upper(), config.global_options_file)
-        self.options_raw = config.env.str(f"{app_name}_OPTIONS_RAW".upper(), "")
+        self.options_raw = SecretStr(config.env.str(f"{app_name}_OPTIONS_RAW".upper(), ""))
         self.download_file_name = ""
         self.download_dl = config.env.str(f"{app_name}_DL".upper(), "")
         self.download_source = config.env.str(f"{app_name}_DL_SOURCE".upper(), "")
@@ -94,21 +107,13 @@ class APP(object):
             f"{app_name}_NORMALIZE_PATCH_NAMES".upper(),
             config.global_normalize_patch_names,
         )
-        # This optional app-level profile allows switching argument families per app.
-        self.cli_argsf = config.env.str(f"{app_name}_CLI_ARGSF".upper(), "")
-        # Scheduling code needs the effective profile even when it came from the global default.
-        self.effective_cli_argsf = self.cli_argsf or config.global_cli_argsf
+        self.cli_argsf = config.env.str(f"{key}_CLI_ARGSF", "")
+        self._cli_profile_override = configured_cli_profile(self.cli_argsf.strip() or config.global_cli_argsf)
         # This optional app-level override customizes list-patches argument mapping.
         self.cli_lpargs = config.env.str(f"{app_name}_CLI_LPARGS".upper(), "")
         # This optional app-level override customizes patch command argument mapping.
         self.cli_pargs = config.env.str(f"{app_name}_CLI_PARGS".upper(), "")
-        # We resolve final CLI argument maps once during app initialization for consistent command building.
-        self.cli_lp_args, self.cli_p_args = merge_cli_arg_maps(
-            config.global_cli_argsf,
-            (config.global_cli_lpargs, config.global_cli_pargs),
-            (self.cli_lpargs, self.cli_pargs),
-            self.cli_argsf,
-        )
+        self._configure_cli(config, self._cli_profile_override or DEFAULT_CLI_PROFILE)
         # Obtainium metadata reuses the computed output name, so cache the value with an explicit string type.
         self._cached_output_file_name: str = ""
         self.build_revision = 0
@@ -119,7 +124,7 @@ class APP(object):
     def download_apk_for_patching(
         self: Self,
         config: BuilderConfig,
-        download_cache: dict[tuple[str, str], tuple[str, str, str]],
+        download_cache: ApkDownloadCache,
         download_lock: Lock,
     ) -> None:
         """Download apk to be patched, skipping if already downloaded (matching source and version)."""
@@ -128,18 +133,9 @@ class APP(object):
 
         if self.download_dl:
             logger.info("Downloading apk to be patched using provided dl")
-            self.download_file_name = f"{self.app_name}.apk"
-            Downloader(config).direct_download(self.download_dl, self.download_file_name)
-            requested_version = self.app_version or "latest"
-            self.resolved_version = None
-            if requested_version.casefold() == "latest":
-                self.resolved_version = get_apk_version(config.temp_folder / self.download_file_name)
-                if self.resolved_version:
-                    logger.info(
-                        f"Resolved {self.resolved_version} for {self.app_name} from the downloaded APK manifest.",
-                    )
-            # Keep the selector only when even the downloaded manifest cannot provide a concrete version.
-            self.resolved_version = self.resolved_version or requested_version
+            self.download_file_name = Downloader(config).download_direct_apk(self)
+        elif self.app_name in config.existing_downloaded_apks:
+            self.download_file_name, self.download_dl = Downloader(config).download(self.app_version or "latest", self)
         else:
             logger.info("Downloading apk to be patched by scrapping")
             if not self.download_source:
@@ -207,25 +203,12 @@ class APP(object):
         """Return the downloaded version, falling back to the requested selector when it cannot be discovered."""
         return getattr(self, "resolved_version", None) or self.app_version or "latest"
 
-    def get_download_cache_key(self: Self) -> tuple[str, str]:
-        """Generate a unique cache key for APK downloads.
-
-        For apkeep sources, includes package name to prevent cache collisions
-        when multiple apps use the same version (e.g., "latest").
-
-        Returns
-        -------
-            tuple[str, str]: Cache key as (source, identifier) where identifier
-                            includes package name for apkeep sources.
-        """
+    def get_download_cache_key(self: Self) -> ApkDownloadKey:
+        """Key the prepared download by source, requested version and preserved split formats."""
+        source = self.download_source
         version = self.app_version or "latest"
-
-        if self.download_source.startswith(APKEEP):
-            # Use package@version format for apkeep to ensure uniqueness
-            return (self.download_source, f"{self.package_name}@{version}")
-
-        # For URL-based sources, source+version is already unique
-        return (self.download_source, version)
+        identifier = f"{self.package_name}@{version}" if source.startswith(APKEEP) else version
+        return source, identifier, patcher_for(self.effective_cli_argsf).split_inputs
 
     def get_cli_temporary_files_path(self: Self, config: BuilderConfig) -> str:
         """Return this app's isolated CLI temp path for tools that support caller-selected temp dirs."""
@@ -281,17 +264,20 @@ class APP(object):
         parts.append(f"selection:{getattr(self, 'patch_selection', 'DEFAULT')}")
 
         # Patch options
-        options_raw: str = getattr(self, "options_raw", "") or ""
+        options_raw: SecretStr | None = getattr(self, "options_raw", None)
         options_file: str = getattr(self, "options_file", "") or ""
-        if options_raw:
-            parts.append(f"options:{options_raw}")
+        if options_raw is not None and (value := options_raw.get_secret_value()):
+            parts.append(f"options:{value}")
         if options_file:
             parts.append(f"options_file:{options_file}")
 
         # Architectures
-        archs_to_build: list[str] = getattr(self, "archs_to_build", []) or []
-        if archs_to_build:
-            parts.append(f"archs:{','.join(sorted(archs_to_build))}")
+        patcher = patcher_for(getattr(self, "effective_cli_argsf", ""))
+        archs = (
+            getattr(self, "target_abis", None) if patcher.ordered_abis else sorted(getattr(self, "archs_to_build", []))
+        )
+        if archs:
+            parts.append(f"archs:{','.join(archs)}")
 
         # CLI argument family
         parts.append(f"cli_argsf:{getattr(self, 'effective_cli_argsf', '') or ''}")
@@ -377,17 +363,17 @@ class APP(object):
 
         return hashes
 
-    def __str__(self: APP) -> str:
-        """Returns the str representation of the app."""
-        attrs = vars(self)
-        return ", ".join([f"{key}: {value}" for key, value in attrs.items()])
-
     def for_dump(self: Self) -> dict[str, Any]:
-        """Convert the instance of this class to json."""
-        return self.__dict__
+        """Return update metadata without inline patch option values."""
+        return {key: value for key, value in vars(self).items() if key != "options_raw"}
 
     @staticmethod
-    def download(url: str, config: BuilderConfig, assets_filter: str, file_name: str = "") -> tuple[str, str]:
+    def download(
+        url: str,
+        config: BuilderConfig,
+        assets_filter: str | BundleAssetFilter,
+        file_name: str = "",
+    ) -> tuple[str, str]:
         """The `download` function downloads a file from a given URL & filters the assets based on a given filter.
 
         Parameters
@@ -398,10 +384,8 @@ class APP(object):
         config : BuilderConfig
             The `config` parameter is an instance of the `BuilderConfig` class. It is used to provide
             configuration settings for the download process.
-        assets_filter : str
-            The `assets_filter` parameter is a string that is used to filter the assets to be downloaded
-            from a git host release. It is used when the `url` parameter points at a supported git host.
-            The `assets_filter` string is matched against the assets in the repository, and only
+        assets_filter : str | BundleAssetFilter
+            A regex or patch-bundle filter used for release assets.
             file_name : str
             The `file_name` parameter is a string that represents the name of the file that will be
             downloaded. If no value is provided for `file_name`, the function will generate a filename based
@@ -418,27 +402,38 @@ class APP(object):
             return "latest", source.split("/")[-1]
         host = host_for(source, config)
         release = host.release() if host else None
-        url = release.asset(assets_filter) if release else source
-        if not file_name:
+        if release and isinstance(assets_filter, BundleAssetFilter):
+            url, extension = assets_filter.select(release.assets, release.html_url)
+        else:
+            url = release.asset(assets_filter) if release and isinstance(assets_filter, str) else source
             extension = pathlib.Path(urlsplit(url).path).suffix
+        if not file_name:
             file_name = APP.generate_filename(url) + extension
         Downloader(config).direct_download(url, file_name)
         if release is not None:
             update_changelog(source, release)
         return release.tag if release else "latest", file_name
 
-    def _setup_download_tasks(self: Self) -> list[tuple[str, str, None, str]]:
-        """Setup download tasks for CLI and patch bundles."""
-        download_tasks = [
-            ("cli", self.cli_dl, None, ".*jar"),
-        ]
+    def _configure_cli(self: Self, config: BuilderConfig, profile: str) -> None:
+        self.effective_cli_argsf = profile
+        self.cli_lp_args, self.cli_p_args = merge_cli_arg_maps(
+            profile,
+            (config.global_cli_lpargs, config.global_cli_pargs),
+            (self.cli_lpargs, self.cli_pargs),
+        )
 
-        # Download multiple patch bundles
-        for i, patches_url in enumerate(self.patches_dl_list):
-            bundle_name = f"patches_{i + 1}" if len(self.patches_dl_list) > 1 else "patches"
-            download_tasks.append((bundle_name, patches_url, None, ".*(rvp|mpp)"))
-
-        return download_tasks
+    def _resolve_cli_profile(self: Self, config: BuilderConfig) -> None:
+        profiles = {bundle_profile(bundle["file_name"]) for bundle in self.patch_bundles} - {None}
+        if len(profiles) > 1:
+            msg = f"{self.app_name} mixes patch bundles for different backends. Configure bundles for one backend."
+            raise PatchingFailedError(msg)
+        profile = next(iter(profiles), None)
+        if not profile or profile == self.effective_cli_argsf:
+            return
+        if self._cli_profile_override:
+            msg = f"{self.app_name} selected {self.effective_cli_argsf}, but its patch bundle requires {profile}."
+            raise PatchingFailedError(msg)
+        self._configure_cli(config, profile)
 
     def _handle_cached_resource(self: Self, resource_name: str, tag: str, file_name: str) -> None:
         """Handle cached resource and update appropriate data structures."""
@@ -462,200 +457,73 @@ class APP(object):
                 "version": tag,
             }
 
-    def _handle_downloaded_resource(
+    def _download_resource(
         self: Self,
-        resource_name: str,
-        tag: str,
-        file_name: str,
-        download_tasks: list[tuple[str, str, BuilderConfig, str]],
-        resource_cache: dict[str, tuple[str, str]],
-    ) -> None:
-        """Handle newly downloaded resource and update cache."""
-        self._handle_cached_resource(resource_name, tag, file_name)
-
-        # Update cache for the corresponding URL
-        for task_name, task_url, _, _ in download_tasks:
-            if task_name == resource_name:
-                resource_cache[task_url.strip()] = (tag, file_name)
-                break
-
-    def _prepare_download_tasks(
-        self: Self,
+        key: ResourceKey,
         config: BuilderConfig,
-    ) -> list[tuple[str, str, BuilderConfig, str]]:
-        """Prepare download tasks with configuration."""
-        base_tasks = self._setup_download_tasks()
-        return [(name, url, config, filter_pattern) for name, url, _, filter_pattern in base_tasks]
-
-    def _filter_cached_resources(
-        self: Self,
-        download_tasks: list[tuple[str, str, BuilderConfig, str]],
-        resource_cache: dict[str, tuple[str, str]],
-        resource_lock: Lock,
-    ) -> list[tuple[str, str, BuilderConfig, str]]:
-        """Filter out cached resources and handle cached ones."""
-        resources_to_download: list[tuple[str, str, BuilderConfig, str]] = []
-
-        if self._config_disables_caching(download_tasks):
-            # Resource caching disabled means every configured resource URL is resolved freshly for this app.
-            return [
-                (resource_name, raw_url.strip(), cfg, assets_filter)
-                for resource_name, raw_url, cfg, assets_filter in download_tasks
-            ]
-
-        with resource_lock:
-            for resource_name, raw_url, cfg, assets_filter in download_tasks:
-                url = raw_url.strip()
-                if url in resource_cache:
-                    logger.info(f"Skipping {resource_name} download, using cached resource: {url}")
-                    tag, file_name = resource_cache[url]
-                    self._handle_cached_resource(resource_name, tag, file_name)
-                else:
-                    resources_to_download.append((resource_name, url, cfg, assets_filter))
-
-        return resources_to_download
-
-    def _download_with_dedup(
-        self: Self,
-        url: str,
-        cfg: BuilderConfig,
-        assets_filter: str,
-        *,
-        disable_caching: bool,
         locks: _DownloadLockState,
     ) -> tuple[str, str]:
-        """Download a resource with per-URL deduplication.
-
-        A per-URL lock ensures only one thread ever downloads a given resource URL.
-        The lock is held for the entire download duration so concurrent workers from
-        other app threads wait and then reuse the cached result.
-
-        When *disable_caching* is True the cache check is skipped — the caller wants
-        a fresh download regardless of what's already stored.
-        """
-        # Per-URL lock prevents N workers from downloading the same resource N times.
+        url, asset_filter = key
+        if config.disable_caching:
+            return self.download(url, config, asset_filter)
+        with locks.resource_lock:
+            if cached := locks.resource_cache.get(key):
+                return cached
         with locks.resource_dl_locks_lock:
-            url_lock = locks.resource_dl_locks.setdefault(url, Lock())
-        with url_lock:
-            # Only re-use cached bytes when caching is active; disabled mode always re-downloads.
-            if not disable_caching:
-                with locks.resource_lock:
-                    if url in locks.resource_cache:
-                        return locks.resource_cache[url]
-            return self.download(url, cfg, assets_filter)
-
-    def _download_and_cache_resources(
-        self: Self,
-        resources_to_download: list[tuple[str, str, BuilderConfig, str]],
-        download_tasks: list[tuple[str, str, BuilderConfig, str]],
-        config: BuilderConfig,
-        locks: _DownloadLockState,
-    ) -> None:
-        """Download resources in parallel and update cache thread-safely."""
-        disable_caching = self._config_disables_caching(resources_to_download)
-        with ThreadPoolExecutor(config.max_resource_workers) as executor:
-            futures: dict[str, concurrent.futures.Future[tuple[str, str]]] = {}
-
-            for resource_name, url, cfg, assets_filter in resources_to_download:
-                futures[resource_name] = executor.submit(
-                    self._download_with_dedup,
-                    url,
-                    cfg,
-                    assets_filter,
-                    disable_caching=disable_caching,
-                    locks=locks,
-                )
-
-            concurrent.futures.wait(futures.values())
-            self._update_resource_cache(
-                futures,
-                resources_to_download,
-                download_tasks,
-                locks.resource_cache,
-                locks.resource_lock,
-            )
-
-    def _update_resource_cache(
-        self: Self,
-        futures: dict[str, concurrent.futures.Future[tuple[str, str]]],
-        resources_to_download: list[tuple[str, str, BuilderConfig, str]],
-        download_tasks: list[tuple[str, str, BuilderConfig, str]],
-        resource_cache: dict[str, tuple[str, str]],
-        resource_lock: Lock,
-    ) -> None:
-        """Update resource cache with downloaded resources."""
-        disable_caching = self._config_disables_caching(resources_to_download)
-        with resource_lock:
-            for resource_name, future in futures.items():
-                try:
-                    tag, file_name = future.result()
-                    corresponding_url = next(url for name, url, _, _ in resources_to_download if name == resource_name)
-                    if disable_caching:
-                        # The app still needs resource metadata, but the shared cache must remain untouched.
-                        self._handle_cached_resource(resource_name, tag, file_name)
-                        logger.info(f"Downloaded {resource_name} without caching: {corresponding_url}")
-                        continue
-                    if corresponding_url not in resource_cache:
-                        self._handle_downloaded_resource(
-                            resource_name,
-                            tag,
-                            file_name,
-                            download_tasks,
-                            resource_cache,
-                        )
-                        logger.info(f"Added {resource_name} to resource cache: {corresponding_url}")
-                    else:
-                        logger.info(
-                            f"Resource {resource_name} was already cached by another thread: {corresponding_url}",
-                        )
-                        cached_tag, cached_file_name = resource_cache[corresponding_url]
-                        self._handle_cached_resource(resource_name, cached_tag, cached_file_name)
-                except BuilderError as e:
-                    msg = f"Failed to download {resource_name} resource."
-                    raise PatchingFailedError(msg) from e
-
-    @staticmethod
-    def _config_disables_caching(download_tasks: list[tuple[str, str, BuilderConfig, str]]) -> bool:
-        """Return whether the prepared resource tasks are configured to skip shared caches."""
-        # Every prepared task carries the same config object, so the first entry is enough to read the run policy.
-        return bool(download_tasks and download_tasks[0][2].disable_caching)
+            request_lock = locks.resource_dl_locks.setdefault(key, Lock())
+        with request_lock:
+            with locks.resource_lock:
+                if cached := locks.resource_cache.get(key):
+                    return cached
+            resource = self.download(url, config, asset_filter)
+            with locks.resource_lock:
+                locks.resource_cache[key] = resource
+            return resource
 
     def download_patch_resources(
         self: Self,
         config: BuilderConfig,
-        resource_cache: dict[str, tuple[str, str]],
+        resource_cache: ResourceCache,
         resource_lock: Lock,
-        resource_dl_locks: dict[str, Lock],
+        resource_dl_locks: dict[ResourceKey, Lock],
         resource_dl_locks_lock: Lock,
     ) -> None:
-        """Download various resources required for patching.
-
-        Parameters
-        ----------
-        config : BuilderConfig
-            Configuration settings for the resource download tasks.
-        resource_cache: dict[str, tuple[str, str]]
-            Cache of previously downloaded resources.
-        resource_lock : Lock
-            Thread lock for safe access to resource_cache.
-        resource_dl_locks : dict[str, Lock]
-            Per-URL download locks to prevent duplicate simultaneous downloads.
-        resource_dl_locks_lock : Lock
-            Thread lock for safe access to resource_dl_locks.
-        """
+        """Download resources concurrently and keep bundle order."""
         logger.info("Downloading resources for patching.")
+        locks = _DownloadLockState(resource_cache, resource_lock, resource_dl_locks, resource_dl_locks_lock)
+        bundle_filter = BundleAssetFilter(self._cli_profile_override)
+        with ThreadPoolExecutor(config.max_resource_workers) as executor:
+            bundles = [
+                executor.submit(self._download_resource, (url, bundle_filter), config, locks)
+                for url in self.patches_dl_list
+            ]
+            cli = executor.submit(self._download_cli, config, locks) if self._cli_profile_override else None
+            bundle_positions: dict[pathlib.Path, int] = {}
+            for index, future in enumerate(bundles, start=1):
+                name = "patches" if len(bundles) == 1 else f"patches_{index}"
+                try:
+                    tag, file_name = future.result()
+                except BuilderError as exc:
+                    msg = f"Failed to download {name}: {exc}"
+                    raise PatchingFailedError(msg) from exc
+                path = (config.temp_folder / file_name).resolve()
+                if (first := bundle_positions.setdefault(path, index)) != index:
+                    msg = f"Patch bundles {first} and {index} resolve to the same file: {file_name}."
+                    raise PatchingFailedError(msg)
+                self._handle_cached_resource(name, tag, file_name)
 
-        download_tasks = self._prepare_download_tasks(config)
-        resources_to_download = self._filter_cached_resources(download_tasks, resource_cache, resource_lock)
+            self._resolve_cli_profile(config)
+            tag, file_name = cli.result() if cli else self._download_cli(config, locks)
+            self._handle_cached_resource("cli", tag, file_name)
 
-        if resources_to_download:
-            locks = _DownloadLockState(resource_cache, resource_lock, resource_dl_locks, resource_dl_locks_lock)
-            self._download_and_cache_resources(
-                resources_to_download,
-                download_tasks,
-                config,
-                locks,
-            )
+    def _download_cli(self: Self, config: BuilderConfig, locks: _DownloadLockState) -> tuple[str, str]:
+        backend = patcher_for(self.effective_cli_argsf)
+        self.cli_dl = self.cli_dl.strip() or backend.default_cli
+        try:
+            return self._download_resource((self.cli_dl, backend.cli_asset_filter()), config, locks)
+        except BuilderError as exc:
+            msg = f"Failed to download {self.effective_cli_argsf}: {exc}"
+            raise PatchingFailedError(msg) from exc
 
     @staticmethod
     def generate_filename(url: str) -> str:

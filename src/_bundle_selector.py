@@ -1,6 +1,6 @@
-"""Bundle-scoped patch selection by bundle index.
+"""Patch selectors in ``[bundle:][app:|universal:]name`` form.
 
-Provides the ``[selector:]patch_name`` syntax where ``selector`` is one of:
+The bundle selector is one of:
   - ``*`` matches all bundles
   - ``N`` matches one bundle (1-indexed)
   - ``N-M`` matches an inclusive range
@@ -8,6 +8,7 @@ Provides the ``[selector:]patch_name`` syntax where ``selector`` is one of:
 """
 
 import re
+from dataclasses import dataclass
 from enum import StrEnum
 
 
@@ -71,6 +72,51 @@ def selector_matches(selector: str, bundle_index: int) -> bool:
     return not result if negate else result
 
 
+class PatchScope(StrEnum):
+    """Patch applicability qualifiers for a selection override."""
+
+    APP = "app"
+    UNIVERSAL = "universal"
+
+
+@dataclass(frozen=True, slots=True)
+class PatchSelector:
+    """A patch name with optional bundle and applicability qualifiers."""
+
+    name: str
+    bundle: str | None
+    scope: PatchScope | None
+
+    def matches(self, patch_name: str, bundle_index: int | None) -> bool:
+        """Match the name and bundle before resolving applicability priority."""
+        if self.name != patch_name:
+            return False
+        if self.bundle is None:
+            return True
+        if bundle_index is None:
+            return self.bundle == "*"
+        return selector_matches(self.bundle, bundle_index)
+
+
+def parse_selector(entry: str) -> PatchSelector:
+    """Parse ``[bundle:][app:|universal:]name``."""
+    bundle = None
+    scope = None
+    head, separator, tail = entry.partition(":")
+    if separator and (head.removeprefix("^") == "*" or _BUNDLE_SELECTOR_RE.fullmatch(head)):
+        bundle, entry = head, tail
+        head, separator, tail = entry.partition(":")
+    if separator and head in {PatchScope.APP, PatchScope.UNIVERSAL}:
+        scope, entry = PatchScope(head), tail
+    elif separator and bundle is None:
+        msg = f"Invalid patch selection clause: {entry!r}"
+        raise ValueError(msg)
+    if not entry:
+        msg = "Invalid patch selection clause: missing patch name"
+        raise ValueError(msg)
+    return PatchSelector(entry, bundle, scope)
+
+
 def entry_matches(entry: str, patch_name: str, bundle_index: int | None) -> bool:
     """Check if a selector entry matches a given patch and bundle.
 
@@ -95,18 +141,10 @@ def entry_matches(entry: str, patch_name: str, bundle_index: int | None) -> bool
     bool
         True if the entry matches this patch/bundle.
     """
-    colon_idx = entry.find(":")
-    if colon_idx > 0:
-        selector_str = entry[:colon_idx]
-        name = entry[colon_idx + 1 :]
-        if name != patch_name:
-            return False
-        if bundle_index is not None:
-            return selector_matches(selector_str, bundle_index)
-        return selector_str == "*"
-
-    # No selector applies to all bundles
-    return entry == patch_name
+    try:
+        return parse_selector(entry).matches(patch_name, bundle_index)
+    except ValueError:
+        return False
 
 
 def parse_patch_selection(value: str) -> tuple[PatchBase, list[tuple[bool, str]]]:
@@ -123,10 +161,6 @@ def parse_patch_selection(value: str) -> tuple[PatchBase, list[tuple[bool, str]]
             msg = f"Invalid patch selection clause: {part!r}"
             raise ValueError(msg)
         entry = part[1:]
-        selector, separator, name = entry.partition(":")
-        valid_selector = selector.removeprefix("^") == "*" or bool(_BUNDLE_SELECTOR_RE.fullmatch(selector))
-        if separator and (not name or not valid_selector):
-            msg = f"Invalid patch selection clause: {part!r}"
-            raise ValueError(msg)
+        parse_selector(entry)
         overrides.append((part[0] == "+", entry))
     return base, overrides

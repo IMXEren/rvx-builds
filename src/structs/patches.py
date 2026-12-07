@@ -1,6 +1,20 @@
 """Patches types."""
 
-from typing import Any, NotRequired, TypedDict
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from src.structs.secret import SecretStr
+
+
+@dataclass(frozen=True, slots=True)
+class PatchListing:
+    """A bundle's patch metadata and optional signer."""
+
+    patches: list[dict[Any, Any]]
+    signer: str | None = None
 
 
 class OptionInfo(TypedDict):
@@ -25,10 +39,12 @@ class PatchInfo(TypedDict):
     options: list[OptionInfo]
     bundle_file: str | None  ## source patch bundle filename
     enabled: NotRequired[bool]  ## CLI default enabled state
+    cli_ref: NotRequired[str]
+    cli_index: NotRequired[int]
 
 
 class CompatiblePackage(TypedDict):
-    """Represents one compatible package parsed from the cli output and saved to `patches.json`."""
+    """Represents one compatible package parsed from CLI output."""
 
     name: str
     versions: list[str] | None
@@ -36,6 +52,8 @@ class CompatiblePackage(TypedDict):
 
 
 type LoadedOptionValue = str | bool | int | float | list[Any] | None
+# The boolean distinguishes a missing env reference from a literal string.
+type OptionEnvResolver = Callable[[str], tuple[bool, SecretStr | None]]
 
 
 class LoadedOption(TypedDict):

@@ -14,10 +14,14 @@ from typing import Self, cast
 from unittest import TestCase
 from unittest.mock import patch
 
+from environs import Env
+from loguru import logger
+
 import main as builder_main
 from src.exceptions import PatchingFailedError
 from src.parser import Parser
 from src.signals import OperationCancelledError
+from src.structs.secret import SecretStr
 lazy from src.app import APP
 lazy from src.config import BuilderConfig
 lazy from src.patches import Patches
@@ -74,6 +78,7 @@ def _patch_app() -> APP:
         SimpleNamespace(
             app_name="youtube",
             archs_to_build=[],
+            target_abis=None,
             cli_dl="https://github.com/revanced/revanced-cli/releases/latest",
             cli_argsf="revanced-cli",
             effective_cli_argsf="revanced-cli",
@@ -122,6 +127,7 @@ def _config(temp_folder: Path = Path("apks")) -> BuilderConfig:
         "BuilderConfig",
         SimpleNamespace(
             ci_test=False,
+            apk_editor="apkeditor.jar",
             cli_temp_folder_name="patch-source-temporary-files",
             rip_libs_apps=[],
             temp_folder=temp_folder,
@@ -177,6 +183,41 @@ class BuilderFailureTests(TestCase):
                     parser.patch_app(app)
                 self.assertEqual(forced, "--force" in popen.call_args.args[0])
 
+    def test_patch_logging_redacts_environment_option_values(self: Self) -> None:
+        """Secrets reach the CLI but not the command log or echoed output."""
+        app = _patch_app()
+        config = _config()
+        config.env = Env()
+        parser = Parser(cast("Patches", object()), config)
+        marker = "synthetic-option-value"
+        inline_marker = "inline-option-value"
+        app.options_file = config.global_options_file = "options.yml"
+        app.options_raw = SecretStr(f"Demo: {{label: {inline_marker}}}")
+        parser._load_patch_options(app)
+        lines: list[str] = []
+        sink = logger.add(lines.append, level="DEBUG", format="{message}")
+        try:
+            with patch.dict(os.environ, {"DEMO_OPTION": marker}):
+                _, secret = parser._resolve_option_env("$__DEMO_OPTION__")
+                self.assertIsNotNone(secret)
+                assert secret is not None  # noqa: S101
+                self.assertEqual("**********", str(secret))
+                self.assertNotIn(marker, repr(secret))
+                self.assertNotIn(marker, repr([secret]))
+                raw = secret.get_secret_value()
+                self.assertEqual(marker, raw)
+                app.cli_p_args["EXTRA_FLAGS"] = ["--example", raw]
+                process = _SuccessfulProcess()
+                process.stdout = io.BytesIO(f"echoed: {raw} {inline_marker}\n".encode())
+                with patch("src.parser.Popen", return_value=process) as popen:
+                    parser.patch_app(app)
+        finally:
+            logger.remove(sink)
+        self.assertIn(marker, popen.call_args.args[0])
+        self.assertNotIn(marker, "".join(lines))
+        self.assertNotIn(inline_marker, "".join(lines))
+        self.assertIn("echoed: [redacted] [redacted]", "".join(lines))
+
     def test_patch_app_always_passes_extra_flags(self: Self) -> None:
         """Extra flags are always appended to the patch command."""
         parser = Parser(cast("Patches", object()), _config())
@@ -189,6 +230,15 @@ class BuilderFailureTests(TestCase):
         command = popen.call_args.args[0]
         self.assertNotIn("--force", command)
         self.assertEqual(["--unsigned", "--continue-on-error"], command[-2:])
+
+    def test_ci_patch_command_uses_profile_exclusive_flag(self) -> None:
+        """The Java CLI must not enable unrelated patches by default in smoke mode."""
+        config = _config()
+        config.ci_test = True
+        parser = Parser(cast("Patches", object()), config)
+        with patch("src.parser.Popen", return_value=_SuccessfulProcess()) as popen:
+            parser.patch_app(_patch_app())
+        self.assertIn("--exclusive", popen.call_args.args[0])
 
     def test_patch_app_accepts_nonzero_continue_on_error_when_output_exists(self: Self) -> None:
         """A skipped patch should not fail the app when Morphe still wrote the patched APK."""

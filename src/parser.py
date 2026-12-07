@@ -2,23 +2,30 @@
 
 import re
 import threading
+from functools import partial
+from pathlib import Path
 from subprocess import PIPE, STDOUT, Popen
 from time import perf_counter
 from typing import Any, Self
 
 from loguru import logger
 from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
-from src._bundle_selector import PatchBase
-from src._bundle_selector import entry_matches as _entry_matches_fn
-from src.cli_args import DEFAULT_PATCH_ARGS, append_cli_argument, is_arg_enabled
+from src._bundle_selector import PatchBase, PatchScope, normalize_patch_name, parse_selector
+from src.apks.signing import SigningKey, sign_apk
+from src.cli_args import append_cli_argument, is_arg_enabled
 from src.exceptions import PatchingFailedError
+from src.patchers import DEFAULT_CLI_PROFILE, patcher_for
 from src.signals import get_process_cancel_token
-from src.structs.patches import LoadedOption, LoadedOptionValue, LoadedPatchOption, PatchInfo
+from src.structs.patches import LoadedOption, LoadedPatchOption, PatchInfo
+from src.structs.secret import SecretStr
 from src.utils import possible_archs
 lazy from src.app import APP
 lazy from src.config import BuilderConfig
 lazy from src.patches import Patches
+
+type _NameScope = tuple[str | None, str]
 
 
 class Parser(object):
@@ -31,64 +38,40 @@ class Parser(object):
         self._BUNDLE_PATCHES: dict[str | None, list[str | list[str]]] = {}
         self._EXCLUDED: list[str] = []
         self._bundle_index_map: dict[str, int] = {}
+        self._option_secrets: set[str] = set()
         self.patcher = patcher
         self.config = config
         # We initialize with default patch argument templates and update them per app profile when needed.
-        self._patch_args: dict[str, list[str]] = dict(DEFAULT_PATCH_ARGS)
+        self._backend = patcher_for(DEFAULT_CLI_PROFILE)
+        self._patch_args: dict[str, list[str]] = dict(self._backend.patch_args)
         # These cached templates keep include/exclude logic simple and profile-aware.
         self._options_arg: list[str] = self._patch_args["OPTIONS"]
         self._enable_arg: list[str] = self._patch_args["ENABLED"]
         self._disable_arg: list[str] = self._patch_args["DISABLED"]
 
-    def _format_option_value(self: Self, value: LoadedOptionValue) -> str:
-        if isinstance(value, bool):
-            fvalue = f"{str(value).lower()}"
-        elif isinstance(value, (int, float)):
-            fvalue = f"{value}"  # Numbers should not be quoted
+    def _remember_option_secrets(self: Self, value: object) -> None:
+        if isinstance(value, str):
+            self._option_secrets.update(filter(None, value.splitlines()))
         elif isinstance(value, list):
-            formatted_list = ",".join(map(self._format_option_value, value))
-            fvalue = f'"[{formatted_list}]"'  # Preserve list format
-        elif value:
-            fvalue = f'"{value}"'
-            if self.is_env_option_value(value):
-                env_key = self.get_env_option_value(value)
-                logger.info(f"[OPTIONS] Getting option value from env var: '{env_key}'")
-                raw_value = self.config.env.str(env_key, None)
-                if raw_value is not None:
-                    fvalue = raw_value
-                else:
-                    logger.warning(
-                        f"[OPTIONS] Failed to get option value from env var: '{env_key}'! Maybe it is not set?",
-                    )
-        else:
-            fvalue = "null"
-        return fvalue
+            for item in value:
+                self._remember_option_secrets(item)
 
-    def is_env_option_value(self: Self, value: LoadedOptionValue) -> bool:
-        """If the loaded option value supposed to be an env str."""
-        return isinstance(value, str) and value.startswith("$__") and value.endswith("__")
-
-    def get_env_option_value(self: Self, value: str) -> str:
-        """Return the env key, extracted from the value."""
-        return value[3:-2]
-
-    def format_option(self: Self, opt: LoadedOption) -> str:
-        """
-        The function `include` adds a given patch to the front of a list of patches.
-
-        Parameters
-        ----------
-        opt : LoadedOption
-            The `opt` parameter is a dictionary that represents the key-value pair of options
-            of the patch to be included.
-        """
-        pair: str = opt["key"]
-        if value := opt.get("value"):
-            pair += f"={self._format_option_value(value)}"
-        return pair
+    def _resolve_option_env(self: Self, value: str) -> tuple[bool, SecretStr | None]:
+        """Resolve an option's environment reference without changing literals."""
+        if not value.startswith("$__") or not value.endswith("__"):
+            return False, None
+        key = value[3:-2]
+        logger.info("[OPTIONS] Getting option value from env var: '{}'", key)
+        raw = self.config.env.str(key, None)
+        if raw is None:
+            logger.warning("[OPTIONS] Option env var '{}' is not set.", key)
+            return True, None
+        self._remember_option_secrets(raw)
+        return True, SecretStr(raw)
 
     def _configure_patch_args(self: Self, app: APP) -> None:
         """Load per-app patch argument templates before constructing commands."""
+        self._backend = patcher_for(getattr(app, "effective_cli_argsf", DEFAULT_CLI_PROFILE))
         # We copy app-resolved mapping so local mutations never alter APP-level configuration.
         self._patch_args = dict(app.cli_p_args)
         # These templates are reused in multiple methods and must match the current app profile.
@@ -96,48 +79,46 @@ class Parser(object):
         self._enable_arg = self._patch_args["ENABLED"]
         self._disable_arg = self._patch_args["DISABLED"]
 
-    def include(self: Self, patch: PatchInfo, options_list: list[LoadedPatchOption]) -> None:
-        """
-        The function `include` adds a given patch to the front of a list of patches.
+    def include(self: Self, patch: PatchInfo, option_args: list[str], *, index: int | None = None) -> None:
+        """Enable a patch and attach its formatted options."""
+        enabled = self._enable_arg if index is None else self._index_arg("ENABLED_INDEX", patch)
+        reference = patch.get("cli_ref", patch["name"]) if index is None else str(index)
+        items: list[str | list[str]] = [enabled, reference]
+        for argument in option_args:
+            items.extend([self._options_arg, argument])
+        self._PATCHES[:0] = items
+        if (bundle := patch.get("bundle_file")) is not None:
+            self._BUNDLE_PATCHES.setdefault(bundle, [])[:0] = items
 
-        Parameters
-        ----------
-        patch : PatchInfo
-            The patch dict to be included.
-        options_list : list[LoadedPatchOption]
-            Then `options_list` parameter is a list of dictionary that represents the options for all patches.
-        """
-        bundle_id = patch.get("bundle_file")
-        if bundle_id is not None and bundle_id not in self._BUNDLE_PATCHES:
-            self._BUNDLE_PATCHES[bundle_id] = []
+    def _option_arguments(
+        self: Self,
+        patches: list[PatchInfo],
+        options_list: list[LoadedPatchOption],
+    ) -> list[str]:
+        patch = patches[0]
+        configured = self.fetch_patch_options(patch["name"], options_list)
+        if configured is None:
+            return []
+        names: dict[str, set[str]] = {}
+        for member in patches:
+            for declared in member["options"]:
+                for alias in (declared["key"], declared["name"]):
+                    names.setdefault(alias, set()).add(declared["key"])
+        values: dict[str, list[str]] = {}
+        reference = patch.get("cli_ref", patch["name"])
+        for option in configured["options"]:
+            keys = names.get(option["key"])
+            if not keys:
+                logger.warning("No option key {} for patch {}.", option["key"], patch["name"])
+                continue
+            for key in sorted(keys):
+                args = self._backend.option_values(reference, key, option.get("value"), self._resolve_option_env)
+                if values.setdefault(key, args) != args:
+                    msg = f"Conflicting values for option {key!r} on patch {patch['name']!r}."
+                    raise PatchingFailedError(msg)
+        return [argument for args in values.values() for argument in args]
 
-        options_dict = self.fetch_patch_options(patch["name"], options_list)
-        options = None
-        if options_dict:
-            options = options_dict["options"]
-        if options:
-            for opt in options:
-                # This allows to have the loaded options to have key
-                # also as the title/name of the option
-                patch_option = next(filter(lambda po: opt["key"] in {po["key"], po["name"]}, patch["options"]), None)
-                if patch_option:
-                    opt["key"] = patch_option["key"]
-
-                    pair = self.format_option(opt)
-                    self._PATCHES[:0] = [self._options_arg, pair]
-                    if bundle_id is not None:
-                        self._BUNDLE_PATCHES[bundle_id][:0] = [self._options_arg, pair]
-                else:
-                    logger.warning(
-                        "Failed to find matching patch option for loaded option key "
-                        f"'{opt['key']}' in patch '{patch['name']}'! "
-                        "Maybe the option key is not valid for this patch?",
-                    )
-        self._PATCHES[:0] = [self._enable_arg, patch["name"]]
-        if bundle_id is not None:
-            self._BUNDLE_PATCHES[bundle_id][:0] = [self._enable_arg, patch["name"]]
-
-    def exclude(self: Self, patch: PatchInfo) -> None:
+    def exclude(self: Self, patch: PatchInfo, *, index: int | None = None) -> None:
         """The `exclude` function adds a given patch to the list of excluded patches.
 
         Parameters
@@ -146,9 +127,18 @@ class Parser(object):
             The patch dict to be excluded.
         """
         bundle_id = patch.get("bundle_file")
-        self._PATCHES.extend([self._disable_arg, patch["name"]])
+        disabled = self._disable_arg if index is None else self._index_arg("DISABLED_INDEX", patch)
+        reference = patch.get("cli_ref", patch["name"]) if index is None else str(index)
+        self._PATCHES.extend([disabled, reference])
         if bundle_id is not None:
-            self._BUNDLE_PATCHES.setdefault(bundle_id, []).extend([self._disable_arg, patch["name"]])
+            self._BUNDLE_PATCHES.setdefault(bundle_id, []).extend([disabled, reference])
+
+    def _index_arg(self: Self, key: str, patch: PatchInfo) -> list[str]:
+        flags = self._patch_args.get(key, [])
+        if not is_arg_enabled(flags):
+            msg = f"Cannot distinguish patches named {patch['name']!r} without {key}."
+            raise PatchingFailedError(msg)
+        return flags
 
     def get_excluded_patches(self: Self) -> list[str]:
         """The function `get_excluded_patches` is a getter method that returns a list of excluded patches.
@@ -194,35 +184,6 @@ class Parser(object):
             return False
         else:
             return True
-
-    def enable_exclusive_mode(self: Self) -> None:
-        """Enable exclusive mode - only explicitly enabled patches will run, all others disabled by default."""
-        logger.info("Enabling exclusive mode for fast testing - only keeping one patch enabled.")
-        # Clear all patches and keep only the first one enabled
-        if self._PATCHES:
-            # Find the first enable argument and its patch name
-            for idx in range(0, len(self._PATCHES), 2):
-                if idx < len(self._PATCHES) and self._PATCHES[idx] == self._enable_arg and idx + 1 < len(self._PATCHES):
-                    first_patch = self._PATCHES[idx + 1]
-                    # Clear all patches and set only the first one
-                    self._PATCHES = [self._enable_arg, first_patch]
-                    # Sync bundle patches: keep only entries for the surviving patch
-                    for bundle_id in list(self._BUNDLE_PATCHES):
-                        bundle_items = self._BUNDLE_PATCHES[bundle_id]
-                        kept: list[str | list[str]] = []
-                        for i in range(0, len(bundle_items), 2):
-                            if (
-                                i + 1 < len(bundle_items)
-                                and bundle_items[i] == self._enable_arg
-                                and bundle_items[i + 1] == first_patch
-                            ):
-                                kept = [self._enable_arg, first_patch]
-                                break
-                        if kept:
-                            self._BUNDLE_PATCHES[bundle_id] = kept
-                        else:
-                            del self._BUNDLE_PATCHES[bundle_id]
-                    break
 
     def fetch_patch_options(self: Self, name: str, options_list: list[LoadedPatchOption]) -> LoadedPatchOption | None:
         """The function `fetch_patch_options` finds patch options for the patch.
@@ -352,38 +313,19 @@ class Parser(object):
             app_options = self._load_options_from_file(app.options_file)
             global_options = self._merge_options(global_options, app_options)
 
-        # If app has raw options defined, load and merge them as well
-        if app.options_raw.strip():
-            app_options_raw = self._load_options_from_ymlstr(app.options_raw)
-            global_options = self._merge_options(global_options, app_options_raw)
+        raw = app.options_raw.get_secret_value()
+        if raw.strip():
+            try:
+                inline_options = self._load_options_from_ymlstr(raw)
+            except (YAMLError, AttributeError) as exc:
+                msg = f"Invalid YAML patch options in {app.app_name.upper()}_OPTIONS_RAW ({type(exc).__name__})."
+                raise PatchingFailedError(msg) from None
+            for entry in inline_options:
+                for option in entry["options"]:
+                    self._remember_option_secrets(option.get("value"))
+            global_options = self._merge_options(global_options, inline_options)
 
         return global_options or []
-
-    _NORMALIZE_PATTERN = re.compile(r"[^a-z0-9]+")
-
-    def _normalize_patch_name(self: Self, patch_name: str, *, normalize: bool) -> str:
-        """Normalize patch name to lowercase dash-separated form.
-
-        Converts any non-alphanumeric sequence to a single dash and strips
-        leading/trailing dashes.  E.g. ``Fix /s/ links`` → ``fix-s-links``.
-
-        Parameters
-        ----------
-        patch_name : str
-            The original patch name
-        normalize : bool
-            Whether to normalize
-
-        Returns
-        -------
-        str
-            Normalized patch name
-        """
-        if not normalize:
-            return patch_name
-        name = patch_name.lower()
-        name = self._NORMALIZE_PATTERN.sub("-", name)
-        return name.strip("-")
 
     def _get_bundle_index(self: Self, patch: PatchInfo) -> int | None:
         """Resolve the 1-indexed bundle position for a patch's source bundle."""
@@ -392,19 +334,31 @@ class Parser(object):
             return self._bundle_index_map[bundle_file]
         return None
 
-    def _should_select_patch(self: Self, patch: PatchInfo, app: APP) -> bool:
-        """Apply the app-wide base and ordered overrides to one bundle patch."""
+    def _selection(self: Self, patches: list[PatchInfo], app: APP) -> list[bool]:
+        """Apply overrides in order, preferring app matches inside each selector's bundle scope."""
+        scopes = [PatchScope.UNIVERSAL if patch["app"] == "universal" else PatchScope.APP for patch in patches]
+        names = [patch["name"] for patch in patches]
+        if app.normalize_patch_names:
+            names = [normalize_patch_name(name) for name in names]
+        bundles = [self._get_bundle_index(patch) for patch in patches]
         base = app.selection_base
-        selected = (
+        selected = [
             base == PatchBase.ALL
-            or (base == PatchBase.APP and patch["app"] != "universal")
+            or (base == PatchBase.APP and scope == PatchScope.APP)
             or (base == PatchBase.DEFAULT and patch.get("enabled", False))
-        )
-        name = self._normalize_patch_name(patch["name"], normalize=app.normalize_patch_names)
-        bundle_index = self._get_bundle_index(patch)
+            for patch, scope in zip(patches, scopes, strict=True)
+        ]
         for enable, entry in app.selection_overrides:
-            if _entry_matches_fn(entry, name, bundle_index):
-                selected = enable
+            selector = parse_selector(entry)
+            matches = [
+                i for i, (name, bundle) in enumerate(zip(names, bundles, strict=True)) if selector.matches(name, bundle)
+            ]
+            scope = selector.scope
+            if scope is None:
+                scope = PatchScope.APP if any(scopes[i] == PatchScope.APP for i in matches) else PatchScope.UNIVERSAL
+            for i in matches:
+                if scopes[i] == scope:
+                    selected[i] = enable
         return selected
 
     def _process_patches(
@@ -413,12 +367,68 @@ class Parser(object):
         app: APP,
         options_list: list[LoadedPatchOption],
     ) -> None:
-        """Emit an explicit choice for each patch, including universal patches."""
-        for patch in patches:
-            if self._should_select_patch(patch, app):
-                self.include(patch, options_list)
+        """Use indices when opposite decisions would share a CLI name selector."""
+        selected = self._selection(patches, app)
+        if self.config.ci_test:
+            # Match the normal command order, where enables are prepended.
+            first = next((i for i in reversed(range(len(selected))) if selected[i]), None)
+            selected = [i == first for i in range(len(selected))]
+            if first is not None:
+                logger.info("CI test will enable only {}.", patches[first]["name"])
+        keys = [self._backend.selection_key(patch["name"], patch.get("bundle_file")) for patch in patches]
+        states: dict[_NameScope, set[bool]] = {}
+        for key, enabled in zip(keys, selected, strict=True):
+            if key is not None:
+                states.setdefault(key, set()).add(enabled)
+        options, indexed_options = self._selection_options(patches, app, selected, options_list)
+        conflicts = {key for key, values in states.items() if len(values) > 1} | indexed_options
+        offsets = self._index_offsets(app) if conflicts else {}
+        for patch, key, enabled, option_args in zip(patches, keys, selected, options, strict=True):
+            index = None
+            if key in conflicts:
+                index = patch.get("cli_index")
+                if index is None:
+                    msg = f"The CLI did not list an index for ambiguous patch {patch['name']!r}."
+                    raise PatchingFailedError(msg)
+                index += offsets.get(patch.get("bundle_file") or "", 0)
+            if enabled:
+                self.include(patch, option_args, index=index)
             else:
-                self.exclude(patch)
+                self.exclude(patch, index=index)
+
+    def _selection_options(
+        self: Self,
+        patches: list[PatchInfo],
+        app: APP,
+        selected: list[bool],
+        options_list: list[LoadedPatchOption],
+    ) -> tuple[list[list[str]], set[_NameScope]]:
+        if not options_list:
+            return [[]] * len(patches), set()
+        groups: dict[_NameScope, list[PatchInfo]] = {}
+        option_keys = [self._backend.option_key(patch["name"], patch.get("bundle_file")) for patch in patches]
+        for patch, option_key, enabled in zip(patches, option_keys, selected, strict=True):
+            if enabled and option_key is not None:
+                groups.setdefault(option_key, []).append(patch)
+        # Java CLIs store options by display name even when the enable uses an index.
+        arguments = {key: self._option_arguments(group, options_list) for key, group in groups.items()}
+        configured = {key for key, args in arguments.items() if args}
+        index_keys = self._backend.indexed_option_keys
+        indexed = index_keys(self.patcher.listed_bundles, configured) if index_keys and configured else set()
+        result = [
+            [] if not enabled else arguments[key] if key is not None else self._option_arguments([patch], options_list)
+            for patch, key, enabled in zip(patches, option_keys, selected, strict=True)
+        ]
+        return result, indexed
+
+    def _index_offsets(self: Self, app: APP) -> dict[str, int]:
+        backend_offsets = self._backend.index_offsets
+        if backend_offsets is None or len(app.patch_bundles) <= 1:
+            return {}
+        root = self.config.temp_folder
+        bundles = {root / name: rows for name, rows in self.patcher.listed_bundles.items()}
+        cli = root / app.resource["cli"]["file_name"]
+        return backend_offsets(cli, bundles, app.cli_lp_args)
 
     def include_exclude_patch(
         self: Self,
@@ -431,23 +441,21 @@ class Parser(object):
         self._configure_patch_args(app)
         # Start fresh per-app bundle tracking - repopulated by include()/exclude() during processing below
         self._BUNDLE_PATCHES.clear()
+        self._PATCHES.clear()
+        self._option_secrets.clear()
         # Build bundle_file → 1-indexed map for per-bundle exclude matching
         self._bundle_index_map = {}
         for idx, bundle in enumerate(app.patch_bundles):
             self._bundle_index_map[bundle["file_name"]] = idx + 1
         options_list = self._load_patch_options(app)
 
-        self._process_patches(patches, app, options_list)
-        self._process_patches(patches_dict["universal_patch"], app, options_list)
+        self._process_patches([*patches, *patches_dict["universal_patch"]], app, options_list)
 
     def _build_base_args(self: Self, app: APP) -> list[str]:
-        """Build base arguments for ReVanced CLI."""
-        # We build absolute paths early so command assembly no longer relies on index-based path rewriting.
-        cli_path = str(self.config.temp_folder.joinpath(app.resource["cli"]["file_name"]))
-        apk_path = str(self.config.temp_folder.joinpath(app.download_file_name))
-
-        # This starts the CLI invocation with jar launcher and selected patch command keyword.
-        args: list[str] = ["-jar", cli_path]
+        """Build the launcher and input arguments for the selected CLI."""
+        cli_path = self.config.temp_folder / app.resource["cli"]["file_name"]
+        apk_path = str(self.config.temp_folder / app.download_file_name)
+        args = self._backend.launcher(cli_path)
         append_cli_argument(args, self._patch_args["CMD"])
         # APK argument can be positional or flagged depending on configured profile.
         append_cli_argument(args, self._patch_args["APK"], [apk_path])
@@ -469,44 +477,21 @@ class Parser(object):
             # Some CLI families require a companion flag per patches file group (e.g., v6 `-b` bypass verification).
             append_cli_argument(args, self._patch_args["PATCHES_POST"])
 
-    def _add_output_and_keystore_args(self: Self, args: list[str], app: APP) -> None:
-        """Add output file and keystore arguments."""
-        # Output file path is always resolved in the temp directory used by the builder.
-        output_path = str(self.config.temp_folder.joinpath(app.get_output_file_name()))
-        append_cli_argument(args, self._patch_args["OUTPUT"], [output_path])
-        # Keystore path is always resolved in the temp directory used by the builder.
-        keystore_path = str(self.config.temp_folder.joinpath(app.keystore_name))
-        append_cli_argument(args, self._patch_args["KEYSTORE"], [keystore_path])
+    def _add_output_and_keystore_args(self: Self, args: list[str], app: APP, output_path: Path) -> None:
+        """Pass the final keystore only to backends that use it directly."""
+        append_cli_argument(args, self._patch_args["OUTPUT"], [str(output_path)])
+        args.extend(self._backend.bundle_signer_args(getattr(self.patcher, "bundle_signers", [])))
+        keystore = self.config.temp_folder / app.keystore_name
+        args.extend(self._backend.keystore_args(keystore, self._patch_args, old_key=app.old_key))
         # Force user-chosen experimental versions and versions the bundles do not list.
         # Otherwise the CLI must skip incompatible patches.
         unlisted = bool(app.compatible_versions) and app.get_effective_version() not in app.compatible_versions
-        if app.experiment or unlisted:
+        if app.experiment or (unlisted and self._backend.force_unlisted):
             append_cli_argument(args, self._patch_args["FORCE"])
 
-    def _add_keystore_flags(self: Self, args: list[str], app: APP) -> None:
-        """Add keystore-specific flags if needed."""
-        if app.old_key:
-            # https://github.com/ReVanced/revanced-cli/issues/272#issuecomment-1740587534
-            append_cli_argument(args, self._patch_args["KEYSTORE_OLD"])
-
     def _add_architecture_args(self: Self, args: list[str], app: APP) -> None:
-        """
-        Add architecture-specific arguments.
-
-        Note: Strip only, if the app config has set the `ARCHS_TO_BUILD` != set(possible_archs)
-        """
-        excluded = set(possible_archs) - set(app.archs_to_build)
-        if len(excluded) == 0:
-            return
-
-        # Morphe-style striplibs keeps selected architectures instead of excluding architecture-by-architecture.
-        if is_arg_enabled(self._patch_args["STRIPLIBS"]):
-            append_cli_argument(args, self._patch_args["STRIPLIBS"], [",".join(app.archs_to_build)])
-            return
-
-        # Legacy rip-lib behavior is preserved for profiles that expose a compatible argument.
-        if is_arg_enabled(self._patch_args["RIP_LIB"]):
-            append_cli_argument(args, self._patch_args["RIP_LIB"], list(excluded))
+        """Add the selected backend's ABI arguments."""
+        args.extend(self._backend.architecture_args(app.target_abis, possible_archs, self._patch_args))
 
     def _add_temporary_files_args(self: Self, args: list[str], app: APP) -> None:
         """Add an isolated temporary-files directory for CLIs that expose one."""
@@ -525,25 +510,36 @@ class Parser(object):
             else:
                 args.append(item)
 
-    # noinspection IncorrectFormatting
-    def patch_app(  # noqa: C901, PLR0915
-        self: Self,
-        app: APP,
-    ) -> None:
-        """The function `patch_app` is used to patch an app using the Revanced CLI tool.
-
-        Parameters
-        ----------
-        app : APP
-            The `app` parameter is an instance of the `APP` class. It represents an application that needs
-        to be patched.
-        """
-        # We refresh app-specific patch argument templates here in case patch_app is used independently.
+    def patch_app(self: Self, app: APP) -> None:
+        """Run the backend and publish its final APK."""
         self._configure_patch_args(app)
+        root = self.config.temp_folder
+        output = root / app.get_output_file_name()
+        with self._backend.patch_output(
+            root / app.download_file_name,
+            output,
+            root / self.config.apk_editor,
+            partial(self._sign_output, app),
+        ) as target:
+            self._patch_app(app, target)
+
+    def _sign_output(self: Self, app: APP, source: Path, output: Path) -> None:
+        env = self.config.env
+        prefix = app.app_name.upper()
+        key = SigningKey(
+            self.config.temp_folder / app.keystore_name,
+            env.str(f"{prefix}_KEYSTORE_PASSWORD", env.str("GLOBAL_KEYSTORE_PASSWORD", None)),
+            env.str(f"{prefix}_KEY_PASSWORD", env.str("GLOBAL_KEY_PASSWORD", None)),
+            env.str(f"{prefix}_KEYSTORE_ALIAS", env.str("GLOBAL_KEYSTORE_ALIAS", "")),
+        )
+        sign_apk(source, output, key)
+
+    def _patch_app(self: Self, app: APP, output_file_path: Path) -> None:
+        """Run the selected patch CLI."""
         args = self._build_base_args(app)
 
         if self.config.ci_test:
-            self.enable_exclusive_mode()
+            append_cli_argument(args, self._patch_args["EXCLUSIVE"])
 
         has_multiple_bundles = hasattr(app, "patch_bundles") and len(app.patch_bundles) > 1
 
@@ -561,9 +557,7 @@ class Parser(object):
             if self._PATCHES:
                 self._emit_patches(args, self._PATCHES)
 
-        self._add_output_and_keystore_args(args, app)
-
-        self._add_keystore_flags(args, app)
+        self._add_output_and_keystore_args(args, app, output_file_path)
 
         self._add_architecture_args(args, app)
         self._add_temporary_files_args(args, app)
@@ -574,22 +568,43 @@ class Parser(object):
         append_cli_argument(args, self._patch_args["BYTECODE_MODE"])
         append_cli_argument(args, self._patch_args["EXTRA_FLAGS"])
 
-        output_file_path = self.config.temp_folder.joinpath(app.get_output_file_name())
         if output_file_path.exists():
             # Removing the target first prevents a stale APK from masking a failed patch command.
             output_file_path.unlink()
 
         start = perf_counter()
-        logger.debug(f"Sending request to revanced cli for building with args java {args}")
+        return_code = self._run_patch_cli(args, app.app_name)
+        if return_code != 0:
+            output_was_written = output_file_path.is_file() and output_file_path.stat().st_size > 0
+            if self._patch_args["CONTINUE_ON_ERROR"] and output_was_written and self._backend.accepts_partial_output:
+                logger.warning(
+                    "Patch CLI exited with code {} for {}. Continuing because {} was produced.",
+                    return_code,
+                    app.app_name,
+                    output_file_path.name,
+                )
+                return
+            msg = f"Patch CLI exited with code {return_code} for {app.app_name}."
+            raise PatchingFailedError(msg)
+        logger.info("Patching completed for {} in {:.2f} seconds.", app.app_name, perf_counter() - start)
+
+    def _run_patch_cli(self: Self, command: list[str], app_name: str) -> int:
+        logger.debug("Running patch CLI {} for {}", Path(command[0]).name, app_name)
+        secrets = sorted(self._option_secrets, key=len, reverse=True)
+        redact = re.compile("|".join(map(re.escape, secrets))) if secrets else None
         cancel_token = get_process_cancel_token()
         process_done = threading.Event()
         output = None
         try:
             # stderr is merged into stdout so CLI failures are visible in the existing build log stream.
-            process = Popen(["java", *args], stdout=PIPE, stderr=STDOUT)
+            try:
+                process = Popen(command, stdout=PIPE, stderr=STDOUT)
+            except OSError as exc:
+                msg = f"Could not start the patch CLI for {app_name}: {exc.strerror or type(exc).__name__}"
+                raise PatchingFailedError(msg) from None
             cancel_token.wait_for_event_in_daemon(
                 completed=process_done,
-                name=f"java-cancel-{process.pid}",
+                name=f"patch-cli-cancel-{process.pid}",
                 on_cancel=cancel_token.terminate_process,
                 args=(process,),
             )
@@ -598,7 +613,8 @@ class Parser(object):
                 msg = "Failed to send request for patching."
                 raise PatchingFailedError(msg)
             for line in output:
-                logger.debug(line.decode(), flush=True, end="")
+                message = line.decode(errors="replace").rstrip("\r\n")
+                logger.debug("{}", redact.sub("[redacted]", message) if redact else message)
             # A non-zero CLI exit means the APK was not patched even if the command produced log output.
             return_code = process.wait()
         finally:
@@ -606,15 +622,4 @@ class Parser(object):
             if output:
                 output.close()
         cancel_token.raise_if_cancelled()
-        if return_code != 0:
-            output_was_written = output_file_path.is_file() and output_file_path.stat().st_size > 0
-            if self._patch_args["CONTINUE_ON_ERROR"] and output_was_written:
-                # Morphe reports skipped patch failures with a non-zero code, but the produced APK is still usable.
-                logger.warning(
-                    f"ReVanced CLI exited with code {return_code} for {app.app_name}; "
-                    f"continuing because {output_file_path.name} was produced.",
-                )
-                return
-            msg = f"ReVanced CLI exited with code {return_code} for {app.app_name}."
-            raise PatchingFailedError(msg)
-        logger.info(f"Patching completed for app {app} in {perf_counter() - start:.2f} seconds.")
+        return return_code

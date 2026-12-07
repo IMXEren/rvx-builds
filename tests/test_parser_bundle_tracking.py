@@ -141,50 +141,6 @@ class BundleTrackingExcludeTests(TestCase):
         )
 
 
-class ExclusiveModeBundleSyncTests(TestCase):
-    """Tests for enable_exclusive_mode() correctly syncing _BUNDLE_PATCHES."""
-
-    def setUp(self: Self) -> None:
-        self.parser = _make_parser()
-        self.parser._PATCHES = [["-e"], "Keep", ["-e"], "Drop"]
-        self.parser._BUNDLE_PATCHES = {
-            "b1.rvp": [["-e"], "Keep"],
-            "b2.rvp": [["-e"], "Drop"],
-        }
-
-    def test_exclusive_mode_keeps_only_surviving_patch_bundle(self: Self) -> None:
-        """After enable_exclusive_mode, only the bundle with the surviving patch should remain."""
-        self.parser.enable_exclusive_mode()
-
-        self.assertEqual(1, len(self.parser._BUNDLE_PATCHES))
-        self.assertIn("b1.rvp", self.parser._BUNDLE_PATCHES)
-
-    def test_exclusive_mode_preserves_surviving_patch_entry(self: Self) -> None:
-        """The surviving bundle's entry should contain only the kept patch enable pair."""
-        self.parser.enable_exclusive_mode()
-
-        self.assertEqual(
-            [["-e"], "Keep"],
-            self.parser._BUNDLE_PATCHES["b1.rvp"],
-        )
-
-    def test_exclusive_mode_removes_other_bundles(self: Self) -> None:
-        """Bundles that did not contain the surviving patch should be deleted."""
-        self.parser.enable_exclusive_mode()
-
-        self.assertNotIn("b2.rvp", self.parser._BUNDLE_PATCHES)
-
-    def test_exclusive_mode_with_empty_bundle_patches(self: Self) -> None:
-        """enable_exclusive_mode should not crash when _BUNDLE_PATCHES is empty."""
-        self.parser._BUNDLE_PATCHES.clear()
-        self.parser._PATCHES = [["-e"], "Only"]
-
-        # Should not raise
-        self.parser.enable_exclusive_mode()
-
-        self.assertFalse(self.parser._BUNDLE_PATCHES)
-
-
 class EmitPatchesTests(TestCase):
     """Tests for _emit_patches() helper."""
 

@@ -11,9 +11,9 @@ from typing import TYPE_CHECKING, Any, Self, cast
 from unittest import TestCase
 from unittest.mock import patch
 
-from src.cli_args import merge_cli_arg_maps
+from src.patchers import merge_cli_arg_maps
+from src.patchers.java_listing import convert_command_output_to_json, parse_text_to_json
 from src.patches import Patches
-from src.patches_gen import convert_command_output_to_json, parse_text_to_json
 
 if TYPE_CHECKING:
     from src.app import APP
@@ -129,6 +129,13 @@ class PatchesGenParserTests(TestCase):
 
         self.assertEqual("11.95.1-release-ripped.0", selected_version)
 
+    def test_top_level_index_belongs_to_following_patch(self: Self) -> None:
+        """The CLI index precedes the name and must not attach to the previous patch's description."""
+        sample = "Index: 0\nName: Same\nDescription: First\n\nIndex: 2\nName: Same\nDescription: Second\n"
+        first, second = parse_text_to_json(sample)
+        self.assertEqual((0, "First"), (first["cli_index"], first["description"]))
+        self.assertEqual((2, "Second"), (second["cli_index"], second["description"]))
+
     def test_revanced_indented_option_names_do_not_split_patch_sections(self: Self) -> None:
         """ReVanced v6 option `Name:` fields should not become fake patch sections."""
         patches = parse_text_to_json(REVANCED_SAMPLE)
@@ -238,6 +245,28 @@ Compatible packages:
         patches.get_app_configs(app)
         self.assertEqual("12.43.0-prod.01", app.app_version)
 
+    def test_morphe_lists_explicit_wildcard_as_universal(self) -> None:
+        """A wildcard target is not an Android package name."""
+        (row,) = parse_text_to_json(
+            "INFO: Index: 2\nName: Demo\nEnabled: false\nCompatible packages:\n\tPackage name: (universal)\n",
+        )
+        self.assertIsNone(row["compatiblePackages"])
+        self.assertEqual(2, row["cli_index"])
+
+    def test_morphe_wildcard_with_a_named_target_uses_the_app_scope_when_it_matches(self) -> None:
+        """A named target takes precedence over the same patch's wildcard target."""
+        rows = parse_text_to_json(
+            "Index: 2\nName: Demo\nEnabled: false\nCompatible packages:\n"
+            "\tPackage name: (universal)\n\tPackage name: com.example.demo\n",
+        )
+        for package, scope in (("com.example.demo", "demo"), ("com.example.other", "universal_patch")):
+            with self.subTest(package=package):
+                patches = Patches.__new__(Patches)
+                patches.patches_dict = {"demo": [], "universal_patch": []}
+                app = cast("APP", SimpleNamespace(app_name="demo", package_name=package, compatible_versions=set()))
+                patches._process_patches(rows, app)
+                self.assertEqual(["Demo"], [row["name"] for row in patches.patches_dict[scope]])
+
     def test_morphe_list_patches_does_not_emit_patch_temp_path(self: Self) -> None:
         """Morphe temp isolation is patch-only; list-patches should not receive patch temp-path flags."""
         list_patch_args, _ = merge_cli_arg_maps("morphe-cli", ("", ""))
@@ -245,10 +274,14 @@ Compatible packages:
         with (
             TemporaryDirectory() as temp_dir,
             chdir(temp_dir),
-            patch("src.patches_gen.run_command_and_capture_output", return_value=MORPHE_SAMPLE) as run_command,
+            patch(
+                "src.patchers.java_listing.run_command_and_capture_output",
+                return_value=MORPHE_SAMPLE,
+            ) as run_command,
         ):
             convert_command_output_to_json("morphe-cli.jar", "patches.mpp", list_patch_args)
 
         command = run_command.call_args.args[0]
         self.assertNotIn("-t", command)
         self.assertNotIn("tmp/youtube", command)
+        self.assertTrue({"-i", "-d", "-u"}.isdisjoint(command))

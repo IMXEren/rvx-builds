@@ -8,7 +8,7 @@ from loguru import logger
 from src.apks.variant_sorter import Arch
 from src.apks.version_sorter import VersionSorter
 from src.exceptions import AppNotFoundError
-from src.patches_gen import convert_command_output_to_json
+from src.patchers import patcher_for
 from src.structs.patches import CompatiblePackage, OptionInfo, PatchInfo
 lazy from src.app import APP
 lazy from src.config import BuilderConfig
@@ -133,6 +133,17 @@ class Patches(object):
         """
         return Patches.revanced_package_names
 
+    def _list_patches(self: Self, config: BuilderConfig, app: APP, bundle_name: str) -> list[dict[Any, Any]]:
+        patcher = patcher_for(getattr(app, "effective_cli_argsf", ""))
+        listing = patcher.list_patches(
+            config.temp_folder / app.resource["cli"]["file_name"],
+            config.temp_folder / bundle_name,
+            app.cli_lp_args,
+        )
+        if listing.signer and listing.signer not in self.bundle_signers:
+            self.bundle_signers.append(listing.signer)
+        return listing.patches
+
     def fetch_patches(self: Self, config: BuilderConfig, app: APP) -> None:
         """The function fetches patches from a JSON file.
 
@@ -149,22 +160,12 @@ class Patches(object):
         # Handle multiple patch bundles
         if hasattr(app, "patch_bundles") and app.patch_bundles:
             for bundle in app.patch_bundles:
-                patches = convert_command_output_to_json(
-                    f"{config.temp_folder}/{app.resource["cli"]["file_name"]}",
-                    f"{config.temp_folder}/{bundle["file_name"]}",
-                    app.cli_lp_args,
-                )
-                # Tag patches with their source bundle so CLI args can be grouped correctly
-                for p in patches:
-                    p["bundle_file"] = bundle["file_name"]
-                self._process_patches(patches, app)
+                patches = self._list_patches(config, app, bundle["file_name"])
+                self.listed_bundles[bundle["file_name"]] = patches
+                self._process_patches([{**p, "bundle_file": bundle["file_name"]} for p in patches], app)
         elif "patches" in app.resource:
             # Fallback to single bundle for backward compatibility
-            patches = convert_command_output_to_json(
-                f"{config.temp_folder}/{app.resource["cli"]["file_name"]}",
-                f"{config.temp_folder}/{app.resource["patches"]["file_name"]}",
-                app.cli_lp_args,
-            )
+            patches = self._list_patches(config, app, app.resource["patches"]["file_name"])
             self._process_patches(patches, app)
 
         app.no_of_patches = len(self.patches_dict[app.app_name])
@@ -190,8 +191,7 @@ class Patches(object):
         Currently, it returns the latest version (for list of versions).
         """
         if isinstance(version, list) and version:
-            version.sort(key=VersionSorter.sorting_key)
-            return version[-1]
+            return max(version, key=VersionSorter.sorting_key)
         if isinstance(version, str) and version:
             return version
         return "all"
@@ -221,7 +221,7 @@ class Patches(object):
         preferred_version = self._get_preferred_version(version)
 
         options = self._create_option_list(patch["options"])
-        return PatchInfo(
+        info = PatchInfo(
             name=patch["name"],
             description=patch["description"],
             app=app_name,
@@ -230,6 +230,11 @@ class Patches(object):
             bundle_file=patch.get("bundle_file"),
             enabled=patch.get("use", False),
         )
+        if "cli_ref" in patch:
+            info["cli_ref"] = patch["cli_ref"]
+        if "cli_index" in patch:
+            info["cli_index"] = patch["cli_index"]
+        return info
 
     @staticmethod
     def select_recommended_version(versions: list[str]) -> str:
@@ -313,13 +318,16 @@ class Patches(object):
             The app instance
         """
         for patch in patches:
-            if not patch["compatiblePackages"]:
+            packages = patch["compatiblePackages"]
+            if not packages or (patch.get("universal") and not any(p["name"] == app.package_name for p in packages)):
                 self._process_universal_patch(patch)
             else:
                 self._process_app_specific_patch(patch, app)
 
     def __init__(self: Self, config: BuilderConfig, app: APP) -> None:
         self.patches_dict: dict[str, list[PatchInfo]] = {"universal_patch": []}
+        self.bundle_signers: list[str] = []
+        self.listed_bundles: dict[str, list[dict[Any, Any]]] = {}
         self.fetch_patches(config, app)
 
     def get(self: Self, app: str) -> tuple[list[PatchInfo], str]:
@@ -382,7 +390,7 @@ class Patches(object):
         experiment = False
 
         if app.app_version:
-            logger.debug(f"Picked {app} version {app.app_version:} from env.")
+            logger.debug("Picked {} version {} from env.", app.app_name, app.app_version)
             experiment = self._is_experimental_version(app.app_version, recommended_version)
             recommended_version = app.app_version
 

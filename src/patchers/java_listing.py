@@ -1,15 +1,11 @@
 """Generate patches using cli."""
 
-import json
 import re
-import subprocess
-from pathlib import Path
 from typing import Any
 
-from loguru import logger
-
 from src.apks.variant_sorter import Arch
-from src.cli_args import DEFAULT_LIST_PATCHES_ARGS, append_cli_argument, fill_in_default_args
+from src.cli_args import append_cli_argument
+from src.patchers.process import run_command_and_capture_output
 lazy from src.structs.patches import CompatiblePackage
 
 # Patch fields are only section delimiters when they are emitted at column zero.
@@ -89,13 +85,18 @@ def _split_patch_sections(text: str) -> list[str]:
     """Split only on top-level patch names so indented option names remain inside a patch."""
     sections: list[str] = []
     current_section: list[str] = []
+    pending_index: str | None = None
 
     for raw_line in text.splitlines():
         line = _normalise_cli_line(raw_line)
+        if re.fullmatch(r"Index: \d+", line):
+            pending_index = line
+            continue
         if _has_label(line, "Name:", top_level_only=True):
             if current_section:
                 sections.append("\n".join(current_section))
-            current_section = [line]
+            current_section = [line] if pending_index is None else [pending_index, line]
+            pending_index = None
             continue
 
         # Lines before the first patch are command noise and should not become empty patches.
@@ -362,27 +363,21 @@ def parse_single_section(section: str) -> dict[str, Any]:
     name = extract_name_from_section(section)
     description = extract_description_from_section(section)
     enabled = extract_enabled_state_from_section(section)
-    compatible_packages = extract_compatible_packages_from_section(section)
+    packages = extract_compatible_packages_from_section(section)
+    # Morphe can list a wildcard target explicitly, including alongside named packages.
+    compatible_packages = [package for package in packages if package["name"] != "(universal)"]
     options = extract_options_from_section(section)
+    index = re.match(r"Index: (\d+)\n", section)
 
     return {
+        **({"cli_index": int(index[1])} if index else {}),
         "name": name,
         "description": description,
         "compatiblePackages": compatible_packages or None,
+        **({"universal": True} if compatible_packages and len(compatible_packages) != len(packages) else {}),
         "use": enabled,
         "options": options,
     }
-
-
-def run_command_and_capture_output(patches_command: list[str]) -> str:
-    """Run command and capture its output."""
-    try:
-        result = subprocess.run(patches_command, capture_output=True, text=True, check=True)
-    except subprocess.CalledProcessError as e:
-        logger.error(e.stderr)
-        raise
-    else:
-        return result.stdout
 
 
 def parse_text_to_json(text: str) -> list[dict[Any, Any]]:
@@ -393,21 +388,16 @@ def parse_text_to_json(text: str) -> list[dict[Any, Any]]:
 
 def convert_command_output_to_json(
     jar_file_name: str,
-    patches_file: str,
-    cli_lp_args: dict[str, list[str]] | None = None,
+    patches_file: str | list[str],
+    list_patches_args: dict[str, list[str]],
 ) -> list[dict[Any, Any]]:
     """
-    Runs the ReVanced CLI command, processes the output, and saves it as a sorted JSON file.
+    Run the Java CLI and return its patch metadata sorted by name.
 
     Args:
         jar_file_name (str): Name or path of the JAR file to run.
         patches_file (str): The patches file name or path to pass to the command.
     """
-    # We start from defaults and then overlay resolved per-app profile/override values.
-    list_patches_args = dict(DEFAULT_LIST_PATCHES_ARGS)
-    if cli_lp_args:
-        list_patches_args = fill_in_default_args(list_patches_args, cli_lp_args)
-
     # We construct the command from the configurable map to support multiple CLI syntaxes.
     command = ["java", "-jar", jar_file_name]
     append_cli_argument(command, list_patches_args["CMD"])
@@ -417,9 +407,9 @@ def convert_command_output_to_json(
     # This optional flag slot is preserved for advanced users who embed a fixed filter in the template.
     append_cli_argument(command, list_patches_args["FILTER_PACKAGE_NAME"])
     # Patch bundle argument supports positional, split, or `--flag=value` formatting styles.
-    append_cli_argument(command, list_patches_args["PATCHES"], [patches_file])
-    # Some CLI families require a companion flag per patches file group (e.g., v6 `-b` bypass verification).
-    append_cli_argument(command, list_patches_args["PATCHES_POST"])
+    for bundle in [patches_file] if isinstance(patches_file, str) else patches_file:
+        append_cli_argument(command, list_patches_args["PATCHES"], [bundle])
+        append_cli_argument(command, list_patches_args["PATCHES_POST"])
 
     output = run_command_and_capture_output(command)
 
@@ -430,8 +420,5 @@ def convert_command_output_to_json(
 
     # Sort the data by the "name" field
     parsed_data.sort(key=lambda x: x["name"])
-
-    with Path("patches.json").open("w") as file:
-        json.dump(parsed_data, file, indent=2)
 
     return parsed_data
