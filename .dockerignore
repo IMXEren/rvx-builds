@@ -10,3 +10,10 @@ venv
 
 browser-profile*/
 .prowl-cdp-token
+.env
+
+# Package the stock files, not local build inputs and outputs.
+apks/**
+!apks/device-spec.json
+!apks/options.yml
+!apks/revanced.keystore

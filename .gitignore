@@ -1,8 +1,12 @@
 *.apk
 *.apkm
+*.apks
 *.xapk
 *.jar
 *.keystore
+*.jks
+*.p12
+*.pfx
 *venv
 *.pyc
 **cache**
@@ -14,6 +18,7 @@ status.md
 *.zip
 *.rvp
 *.mpp
+*.reseam
 *.backup
 
 browser-profile*/

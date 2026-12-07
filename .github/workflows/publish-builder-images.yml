@@ -15,6 +15,7 @@ on:
     branches:
       - "main"
     paths:
+      - ".dockerignore"
       - "Dockerfile-base"
       - "Dockerfile"
       - "requirements.txt"

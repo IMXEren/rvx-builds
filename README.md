@@ -80,7 +80,7 @@ It'll be better for yourself if you have some [basic knowledge about Tasker](htt
 
 The patching is done using the CLI for all the builds. The `/apks` folder is used as the base folder in which you can source your `options.json` or whatever necessary files you need. Here's the list of [patch apps](../../tree/changelogs/auto/apps/README.md) and _incompletely_ generated [`options.json`](../../tree/changelogs/auto/apps/options) which you can look into.
 
-**Note: A possible error while installing the released patched apks can be due to signature mismatch of the apk and it's installed app. In this case, either provide the same the keystore file to sign apks in `/apks` folder in GitHub repository and add `GLOBAL_KEYSTORE_FILE_NAME=*.keystore` in `.env` file OR simply delete (make backup if possible; one-time process) those already installed non-patched (same package) or patched apps.**
+**Note:** Android updates require the same signing certificate as the installed app. Use the same keystore with `GLOBAL_KEYSTORE_FILE_NAME`, or back up and uninstall the old app before installing a build signed with a different key. Keep private keystores out of Git.
 
 ### Docker
 
@@ -90,6 +90,8 @@ The builder image is self-contained and no longer ships a browser. Pages that bl
 cp .env.example .env
 ./run.sh
 ```
+
+Compose reads `.env` and custom keystores from the local checkout. For plain `docker run`, pass `.env` with `--env-file` and mount any custom keystore at `/app/apks/<filename>`.
 
 The runner first pulls `ghcr.io/imxeren/prowl` tagged with the ref in `.prowl-version` minus its leading `v` (for example, `v1.1.0` → `1.1.0`) and tags it as `prowl:local`. If that image is unavailable, it builds `prowl:local` from the public source at the same ref. Set `PROWL_REF` to override both defaults, `PROWL_IMAGE` to use another published image, `PROWL_BUILD_CONTEXT=../prowl` to build a local checkout, or `PROWL_FONTS_CONTEXT` to a directory containing `fonts.zip` to add the extra Windows font set to that build. The builder reaches Prowl at `PROWL_URL` (default `http://prowl:8191`) on the Compose network; Prowl is not included in the rvx image or published to the host.
 
