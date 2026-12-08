@@ -17,7 +17,7 @@ on:
         type: boolean
         default: true
   schedule:
-    - cron: "0 * * * *"
+    - cron: "23 * * * *"
 jobs:
   release-check:
     permissions: write-all
