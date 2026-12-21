@@ -13,4 +13,4 @@ ruamel.yaml==0.19.1
 semver==3.2.2
 tenacity==9.2.1
 tqdm==4.70.2
-turbohtml==1.16.5
+turbohtml==1.17.5
