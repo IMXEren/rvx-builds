@@ -56,7 +56,7 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
 | CLI_TEMP_FOLDER_NAME                                      |   Parent folder for per-app CLI temporary files   | patch-source-temporary-files                                                                             |
 | MAX_RESOURCE_WORKERS                                      |     Maximum workers for downloading resources     | 3                                                                                                        |
 | MAX_PARALLEL_APPS                                         |   Maximum number of apps to process in parallel   | 4                                                                                                        |
-| DISABLE_CACHING                                           |       Disable download and resource caching       | False                                                                                                    |
+| DISABLE_CACHING                                           | Disable download, APK preparation and resource caching | False                                                                                                    |
 | [OBTAINIUM_EXPORT](#obtainium)                            |   Export html of apk sources pointing to GitHub   | False                                                                                                    |
 | [OBTAINIUM_GITHUB_TAG](#obtainium)                        |   The release tag to be pointed to on export      | latest                                                                                                   |
 | [OBTAINIUM_GH_PRIVATE_EXPORT](#obtainium)                 |   Push Obtainium sources to a private repo        | None                                                                                                     |
@@ -512,7 +512,8 @@ secrets` in the format -
     ```ini
     YOUTUBE_DL=https://d.apkpure.com/b/APK/com.google.android.youtube?version=latest
     ```
-    Note that they are supposed to be direct DLs.
+    Use a direct APK or split archive URL. If you also set `<APP_NAME>_VERSION`,
+    it must match the version in the APK manifest when that version can be read.
 15. <a id="telegram-support"></a>For Telegram Upload.
     1. Set up a telegram channel, send a message to it and forward the message to
        this telegram [bot](https://t.me/username_to_id_bot)
