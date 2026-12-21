@@ -121,6 +121,13 @@ class RegistryNormalizeTests(TestCase):
                 normalize(rows)
 
 
+def _overlapping_layout(first: str, second: str, repeated: str) -> list[RegistryPage]:
+    def row(name: str) -> dict[str, str]:
+        return {"url": f"https://{name}.test", "kind": "gitea"}
+
+    return [RegistryPage([row(first), row(repeated)], 2, 4), RegistryPage([row(second), row(repeated)], 2, 4)]
+
+
 class RegistryRefreshTests(TestCase):
     """A partial or invalid refresh must never replace the reviewed registry."""
 
@@ -181,6 +188,43 @@ class RegistryRefreshTests(TestCase):
                 fetch.call_args_list,
             )
             self.assertEqual({"a.test": "gitea", "b.test": "gitlab"}, json.loads(output.read_text(encoding="utf-8")))
+
+    def test_overlapping_layouts_recover_confirmed_records(self) -> None:
+        """All layouts overlap, but every record is present in at least two layouts."""
+        pages = [
+            *_overlapping_layout("a", "b", "c"),
+            *_overlapping_layout("b", "c", "d"),
+            *_overlapping_layout("a", "d", "c"),
+        ]
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "registry.json"
+            with patch("scripts.update_git_hosts.fetch_page", side_effect=pages):
+                refresh(output)
+            self.assertEqual({f"{name}.test": "gitea" for name in "abcd"}, json.loads(output.read_text()))
+
+    def test_unconfirmed_or_inconsistent_layouts_preserve_registry(self) -> None:
+        """A matching total alone cannot publish records seen in only one layout."""
+        first = _overlapping_layout("a", "b", "c")
+        changed_kind = RegistryPage([{"url": "https://a.test", "kind": "gitlab"}], 1, 1)
+        conflicting = RegistryPage([{"url": "https://a.test", "kind": "gitlab"}, first[0].rows[1]], 2, 4)
+        cases = [
+            ([*first, *first, *_overlapping_layout("b", "c", "d")], "3 confirmed"),
+            ([*first, *_overlapping_layout("a", "d", "e"), *first], "5 unique"),
+            ([*first, changed_kind], "changed between page layouts"),
+            ([*first, conflicting, first[1]], "record changed during refresh"),
+            ([RegistryPage([first[0].rows[0]] * 2, 1, 2)], "repeated the record"),
+        ]
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "registry.json"
+            original = b'{"old.test":"gitea"}\n'
+            output.write_bytes(original)
+            for pages, error in cases:
+                with (
+                    patch("scripts.update_git_hosts.fetch_page", side_effect=pages),
+                    pytest.raises(ValueError, match=error),
+                ):
+                    refresh(output)
+                self.assertEqual(original, output.read_bytes())
 
     def test_failed_replace_preserves_existing_registry(self) -> None:
         """An interrupted publish cannot truncate the existing registry."""

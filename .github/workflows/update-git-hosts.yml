@@ -57,9 +57,13 @@ jobs:
         if: failure() && (steps.refresh.outcome == 'failure' || steps.propose.outcome == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
+          REFRESH_OUTCOME: ${{ steps.refresh.outcome }}
         run: |
           title='Git host registry refresh needs review'
-          body="Registry refresh or PR publication failed. The reviewed registry on the default branch has not changed. Logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          step='Propose registry update'
+          if [ "$REFRESH_OUTCOME" = failure ]; then step='Refresh registry'; fi
+          logs="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          body="$step failed. The reviewed registry on the default branch has not changed. Logs: $logs"
           issue=$(gh issue list --search "$title in:title" --json number --jq '.[0].number // empty')
           if [ -n "$issue" ]; then
             gh issue comment "$issue" --body "$body"
