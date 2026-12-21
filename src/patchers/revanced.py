@@ -54,6 +54,11 @@ class ReVancedPatcher(JavaPatcher):
         "BYTECODE_MODE": [],
     }
 
+    @classmethod
+    def intermediate_signing_args(cls, output: Path) -> list[str]:
+        """Generate a disposable key beside the intermediate output."""
+        return cls.keystore_args(output.with_name("temporary.keystore"), cls.patch_args, old_key=False)
+
     @staticmethod
     def selection_key(name: str, _bundle: str | None) -> tuple[str | None, str]:
         """ReVanced applies name selectors across the combined list."""

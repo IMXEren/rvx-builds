@@ -1,9 +1,12 @@
 """Morphe backend."""
 
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from src.cli_args import POSITIONAL_ARG
 from src.patchers.java import LEGACY_KEYSTORE_ARGS, JavaPatcher
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class MorphePatcher(JavaPatcher):
@@ -49,6 +52,11 @@ class MorphePatcher(JavaPatcher):
         "TEMPORARY_FILES_PATH": ["-t"],
         "BYTECODE_MODE": [],
     }
+
+    @staticmethod
+    def intermediate_signing_args(_output: Path) -> list[str]:
+        """Let the builder sign Morphe's unsigned intermediate output."""
+        return ["--unsigned"]
 
     @staticmethod
     def selection_key(name: str, bundle: str | None) -> tuple[str | None, str]:

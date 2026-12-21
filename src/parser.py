@@ -13,7 +13,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from src._bundle_selector import PatchBase, PatchScope, normalize_patch_name, parse_selector
-from src.apks.signing import SigningKey, sign_apk
+from src.apks.signing import sign_apk, signing_subprocess_env
 from src.cli_args import append_cli_argument, is_arg_enabled
 from src.exceptions import PatchingFailedError
 from src.patchers import DEFAULT_CLI_PROFILE, patcher_for
@@ -481,8 +481,11 @@ class Parser(object):
         """Pass the final keystore only to backends that use it directly."""
         append_cli_argument(args, self._patch_args["OUTPUT"], [str(output_path)])
         args.extend(self._backend.bundle_signer_args(getattr(self.patcher, "bundle_signers", [])))
-        keystore = self.config.temp_folder / app.keystore_name
-        args.extend(self._backend.keystore_args(keystore, self._patch_args, old_key=app.old_key))
+        keystore = app.signing_key.source
+        if isinstance(keystore, Path):
+            args.extend(self._backend.keystore_args(keystore, self._patch_args, old_key=app.old_key))
+        else:
+            args.extend(self._backend.intermediate_signing_args(output_path))
         # Force user-chosen experimental versions and versions the bundles do not list.
         # Otherwise the CLI must skip incompatible patches.
         unlisted = bool(app.compatible_versions) and app.get_effective_version() not in app.compatible_versions
@@ -519,20 +522,10 @@ class Parser(object):
             root / app.download_file_name,
             output,
             root / self.config.apk_editor,
-            partial(self._sign_output, app),
+            partial(sign_apk, key=app.signing_key),
+            builder_signing=app.signing_key.inline,
         ) as target:
             self._patch_app(app, target)
-
-    def _sign_output(self: Self, app: APP, source: Path, output: Path) -> None:
-        env = self.config.env
-        prefix = app.app_name.upper()
-        key = SigningKey(
-            self.config.temp_folder / app.keystore_name,
-            env.str(f"{prefix}_KEYSTORE_PASSWORD", env.str("GLOBAL_KEYSTORE_PASSWORD", None)),
-            env.str(f"{prefix}_KEY_PASSWORD", env.str("GLOBAL_KEY_PASSWORD", None)),
-            env.str(f"{prefix}_KEYSTORE_ALIAS", env.str("GLOBAL_KEYSTORE_ALIAS", "")),
-        )
-        sign_apk(source, output, key)
 
     def _patch_app(self: Self, app: APP, output_file_path: Path) -> None:
         """Run the selected patch CLI."""
@@ -598,7 +591,7 @@ class Parser(object):
         try:
             # stderr is merged into stdout so CLI failures are visible in the existing build log stream.
             try:
-                process = Popen(command, stdout=PIPE, stderr=STDOUT)
+                process = Popen(command, stdout=PIPE, stderr=STDOUT, env=signing_subprocess_env())
             except OSError as exc:
                 msg = f"Could not start the patch CLI for {app_name}: {exc.strerror or type(exc).__name__}"
                 raise PatchingFailedError(msg) from None

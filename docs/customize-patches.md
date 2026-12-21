@@ -37,6 +37,7 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
 | [GLOBAL_CLI_DL\*](#global-resources)                      |        DL for CLI to be used for patching apps.        | Official CLI for the selected backend                                                                    |
 | [GLOBAL_PATCHES_DL\*](#global-resources)                  |      DL for Patches to be used for patching apps.      | [ReVanced API patches bundle](https://api.revanced.app/v5/patches.rvp)                                   |
 | [GLOBAL_NORMALIZE_PATCH_NAMES\*](#global-resources)       |      Normalize patch names to lowercase dash-form      | True                                                                                                     |
+| [GLOBAL_KEYSTORE_BASE64](#global-keystore-file-name)      |              Inline APK signing keystore               | None                                                                                                     |
 | [GLOBAL_KEYSTORE_FILE_NAME\*](#global-keystore-file-name) |          Key file to be used for signing apps          | [Builder's own key](https://github.com/IMXEren/rvx-builds/blob/main/apks/revanced.keystore)              |
 | [GLOBAL_OLD_KEY\*](#global-keystore-file-name)            |   Whether key was generated with cli v4(new) or not    | False [[Builder's own key (v3)](https://github.com/IMXEren/rvx-builds/blob/main/apks/revanced.keystore)] |
 | [GLOBAL_OPTIONS_FILE\*](#global-options-file)             |                Options file to be used                 | [Builder's options.yml](https://github.com/IMXEren/rvx-builds/blob/main/apks/options.yml)                |
@@ -69,6 +70,7 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
 | :----------------------------------------------------------- | :------------------------------------------------------: | :----------------------------- |
 | [_APP_NAME_\_CLI_DL](#global-resources)                      |     DL for CLI to be used for patching **APP_NAME**.     | GLOBAL_CLI_DL                  |
 | [_APP_NAME_\_PATCHES_DL](#global-resources)                  |   DL for Patches to be used for patching **APP_NAME**.   | GLOBAL_PATCHES_DL              |
+| [_APP_NAME_\_KEYSTORE_BASE64](#global-keystore-file-name)    |         App-specific inline APK signing keystore         | GLOBAL_KEYSTORE_BASE64         |
 | [_APP_NAME_\_KEYSTORE_FILE_NAME](#global-keystore-file-name) |      Key file to be used for signing **APP_NAME**.       | GLOBAL_KEYSTORE_FILE_NAME      |
 | [_APP_NAME_\_OLD_KEY](#global-keystore-file-name)            | Whether key used was generated with cli v4 (new) or not. | GLOBAL_OLD_KEY                 |
 | [_APP_NAME_\_OPTIONS_FILE](#global-options-file)             |          Options file to be used **APP_NAME**.           | GLOBAL_OPTIONS_FILE            |
@@ -342,15 +344,38 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
    YOUTUBE_PATCHES_DL=https://github.com/Reseam/patches/releases/latest
    ```
 
-   No separate bundle signer or keystore settings are required. For a custom app keystore, use
-   `<APP>_KEYSTORE_FILE_NAME` and, if needed, `<APP>_KEYSTORE_PASSWORD`, `<APP>_KEY_PASSWORD`, or
-   `<APP>_KEYSTORE_ALIAS`. Use the `GLOBAL_` equivalents to set defaults.
+   No separate bundle signer or keystore settings are required. See [APK signing](#global-keystore-file-name) for custom keys.
 
    The prebuilt CLI requires an x64 Linux or Windows builder with Java 17 or newer. Outside Docker,
    install Android SDK Build Tools and set `ANDROID_HOME`. For standalone tools, set `APKSIGNER_JAR`
    and put `aapt2` on `PATH`. Set `BCPROV_JAR` for BKS keystores if Bouncy Castle is not installed.
 
-8. <a id="global-keystore-file-name"></a>If you don't want to use default keystore. You can provide your own by
+8. <a id="global-keystore-file-name"></a>**APK signing**
+
+   To sign with a keystore supplied entirely through the environment, set these variables locally.
+   In GitHub Actions, use individual repository secrets prefixed with `SECRET_`, such as
+   `SECRET_GLOBAL_KEYSTORE_BASE64`. Inline signing works with ReVanced, Morphe and Reseam.
+
+   ```ini
+   GLOBAL_KEYSTORE_BASE64=<base64-encoded-keystore>
+   GLOBAL_KEYSTORE_PASSWORD=<store-password>
+   # GLOBAL_KEY_PASSWORD=<entry-password-if-different>
+   # GLOBAL_KEYSTORE_ALIAS=<alias-if-needed>
+   ```
+
+   Encode an existing PKCS#12, JKS or BKS keystore as base64. On PowerShell, use
+   `[Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path './signing.p12').Path))`.
+   Base64 is not encryption. Keep the value and its passwords in secrets, not in Git. The builder
+   uses a temporary file for `apksigner` and removes it after signing. It does not need a keystore
+   file in the checkout. If the entry password is omitted, it defaults to the store password.
+   Do not run the repository's secret export workflow with `ALL` enabled when using signing secrets.
+
+   Use `<APP_NAME>_KEYSTORE_BASE64` and the matching app-prefixed credentials for an app override.
+   An app-level source takes precedence over a global source. Set only one of `KEYSTORE_BASE64`
+   and `KEYSTORE_FILE_NAME` at each scope. `OLD_KEY` does not apply to inline signing.
+
+   Reseam also uses the password and alias settings above for file-based signing.
+   For file-based signing, you can provide your own keystore by
    placing it inside `/apks` folder. And adding the filename of `keystore-file` in `.env` file or in `ENVS` in `GitHub
 secrets` in the format -
    ```ini

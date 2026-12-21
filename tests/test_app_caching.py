@@ -29,6 +29,7 @@ class AppVersionStateTests(TestCase):
     def test_legacy_patch_lists_use_app_base_with_warning(self: Self) -> None:
         """Old variables use the same app-only base as explicit selections."""
         config = Mock()
+        config.temp_folder = Path("apks")
         config.global_patches_dl = "https://example.test/patches"
         config.global_cli_argsf = "revanced-cli"
         config.global_cli_lpargs = ""

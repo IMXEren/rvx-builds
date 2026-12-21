@@ -14,6 +14,7 @@ from loguru import logger
 
 from src._bundle_selector import parse_patch_selection
 from src.apks.artifacts import ApkDownloadCache, ApkDownloadKey, CachedApk, TargetVersionCode, file_id
+from src.apks.signing import signing_key_from_env
 from src.downloader.sources import APKEEP, apk_sources
 from src.exceptions import BuilderError, DownloadError, PatchingFailedError
 from src.githosts import host_for
@@ -89,7 +90,7 @@ class APP(object):
         self.resource: dict[str, dict[str, str]] = {}
         self.patch_bundles: list[dict[str, str]] = []  # Store multiple patch bundles
         self.no_of_patches: int = 0
-        self.keystore_name = config.env.str(f"{app_name}_KEYSTORE_FILE_NAME".upper(), config.global_keystore_name)
+        self.signing_key = signing_key_from_env(config.env, app_name, config.temp_folder)
         self.target_abis: list[str] | None = config.env.list(f"{key}_ARCHS_TO_BUILD", config.global_archs_to_build)
         self.archs_to_build = possible_archs if self.target_abis is None else self.target_abis
         self.options_file = config.env.str(f"{app_name}_OPTIONS_FILE".upper(), config.global_options_file)

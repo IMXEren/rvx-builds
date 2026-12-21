@@ -179,6 +179,11 @@ class ReseamPatcher:
         del old_key
         return []
 
+    @staticmethod
+    def intermediate_signing_args(_output: Path) -> list[str]:
+        """Use Reseam's implicit intermediate signing key."""
+        return []
+
     @classmethod
     @contextmanager
     def patch_output(
@@ -187,8 +192,11 @@ class ReseamPatcher:
         output: Path,
         editor: Path,
         sign: Callable[[Path, Path], None],
+        *,
+        builder_signing: bool = False,
     ) -> Iterator[Path]:
         """Keep Reseam's intermediates private and publish a single signed APK."""
+        del builder_signing
         output.unlink(missing_ok=True)
         with TemporaryDirectory(prefix="patch-", dir=output.parent) as directory:
             work = Path(directory)

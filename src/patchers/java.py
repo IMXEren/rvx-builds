@@ -1,8 +1,9 @@
 """Shared backend for ReVanced and Morphe JARs."""
 
-from contextlib import nullcontext
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, ClassVar
-lazy from pathlib import Path
 
 from loguru import logger
 
@@ -11,7 +12,7 @@ from src.patchers.java_listing import convert_command_output_to_json
 from src.structs.patches import PatchListing
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from src.structs.patches import LoadedOptionValue, OptionEnvResolver
 
@@ -55,14 +56,24 @@ class JavaPatcher:
         return args
 
     @staticmethod
+    @contextmanager
     def patch_output(
         _source: Path,
         output: Path,
         _editor: Path,
-        _sign: Callable[[Path, Path], None],
-    ) -> nullcontext[Path]:
-        """The Java CLI writes the final signed APK directly."""
-        return nullcontext(output)
+        sign: Callable[[Path, Path], None],
+        *,
+        builder_signing: bool = False,
+    ) -> Iterator[Path]:
+        """Keep inline signing material out of the Java CLI."""
+        if not builder_signing:
+            yield output
+            return
+        output.unlink(missing_ok=True)
+        with TemporaryDirectory(prefix="patch-", dir=output.parent) as directory:
+            intermediate = Path(directory) / "patched.apk"
+            yield intermediate
+            sign(intermediate, output)
 
     @staticmethod
     def architecture_args(archs: list[str] | None, available: list[str], flags: dict[str, list[str]]) -> list[str]:

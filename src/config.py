@@ -25,7 +25,6 @@ class BuilderConfig(object):
         self.dry_run = env.bool("DRY_RUN", False)
         self.global_cli_dl = env.str("GLOBAL_CLI_DL", "")
         self.global_patches_dl = env.str("GLOBAL_PATCHES_DL", default_patches)
-        self.global_keystore_name = env.str("GLOBAL_KEYSTORE_FILE_NAME", "revanced.keystore")
         self.global_options_file = env.str("GLOBAL_OPTIONS_FILE", "options.yml")
         self.global_archs_to_build: list[str] | None = env.list("GLOBAL_ARCHS_TO_BUILD", None)
         self.extra_download_files: list[str] = env.list("EXTRA_FILES", [])

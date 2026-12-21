@@ -18,6 +18,7 @@ from environs import Env
 from loguru import logger
 
 import main as builder_main
+from src.apks.signing import SigningKey
 from src.exceptions import PatchingFailedError
 from src.parser import Parser
 from src.signals import OperationCancelledError
@@ -113,7 +114,7 @@ def _patch_app() -> APP:
                 config.temp_folder.joinpath("patch-source-temporary-files", "revanced-patches-youtube"),
             ),
             get_output_file_name=lambda: "youtube-output.apk",
-            keystore_name="revanced.keystore",
+            signing_key=SigningKey(Path("apks/revanced.keystore")),
             old_key=False,
             patch_bundles=[{"file_name": "patches.rvp"}],
             resource={"cli": {"file_name": "revanced-cli.jar"}},

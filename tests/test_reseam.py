@@ -176,7 +176,8 @@ class ReseamTests(TestCase):
                 self.assertEqual(b"patched splits", source.read_bytes())
                 target.write_bytes(b"merged APK")
 
-            def sign(source: Path, output: Path, _key: object) -> None:
+            def sign(source: Path, output: Path, key: object) -> None:
+                self.assertEqual(app.signing_key, key)
                 self.assertEqual(b"merged APK", source.read_bytes())
                 self.assertEqual(".apk", output.suffix)
                 output.write_bytes(b"signed APK")
