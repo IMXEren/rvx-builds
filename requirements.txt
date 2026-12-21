@@ -1,6 +1,6 @@
 browserforge==1.2.4
 curl_cffi==0.17.0
-environs==15.2.0
+environs==15.3.0
 google-play-scraper==1.4.0
 loguru==0.8.0
 packaging==26.4
