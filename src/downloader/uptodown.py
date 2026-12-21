@@ -192,7 +192,7 @@ class UptoDown(Downloader):
         # A split archive named `.apk` is detected later.
         extension = "xapk" if str(release.get("kindFile", "")).lower() in {"xapk", "apks", "apkm"} else "apk"
         file_name = f"{app.app_name}.{extension}"
-        self._download(download_url, file_name)
+        file_name = self._download_apk(download_url, file_name)
         if version is None:
             app.resolved_version = release.get("version") or None
         return file_name, download_url

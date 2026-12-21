@@ -2,6 +2,7 @@
 
 import zipfile
 from pathlib import Path
+from shutil import copyfileobj
 from subprocess import PIPE, Popen
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -9,6 +10,8 @@ from typing import Any, Self
 
 from loguru import logger
 
+from src.apks.artifacts import file_id
+from src.apks.repack import get_apk_version
 from src.downloader.download import Downloader
 from src.exceptions import DownloadError
 lazy from src.app import APP
@@ -88,9 +91,12 @@ class Apkeep(Downloader):
     def _zip_apkeep_output(self: Self, folder_path: Path, zip_path: Path) -> str:
         """Zip apkeep's split-APK output directory into a single archive for the APKEditor merge step."""
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-            for file in folder_path.rglob("*"):
-                arcname = file.relative_to(folder_path.parent)
-                zipf.write(file, arcname)
+            for file in sorted(folder_path.rglob("*")):
+                if file.is_file():
+                    entry = zipfile.ZipInfo(file.relative_to(folder_path.parent).as_posix())
+                    entry.compress_type = zipfile.ZIP_DEFLATED
+                    with file.open("rb") as source, zipf.open(entry, "w") as target:
+                        copyfileobj(source, target)
         logger.debug(f"Zipped {folder_path} to {zip_path}")
         return zip_path.name
 
@@ -131,11 +137,23 @@ class Apkeep(Downloader):
         """
         return f"{provider}__{identifier}{suffix}"
 
-    def _claim_apkeep_output(self: Self, native_path: Path, provider: str, identifier: str) -> str:
-        """Move apkeep's freshly produced output into this downloader's provider-qualified cache slot."""
-        cached_path = self.config.temp_folder / self._cached_name(provider, identifier, native_path.suffix)
+    def _claim_apkeep_output(self: Self, native_path: Path, provider: str, identifier: str, *, pinned: bool) -> str:
+        """Publish apkeep's result without reusing an unvalidated latest slot."""
+        root = self.config.temp_folder
+        folder = root if pinned else root / "apkeep-latest" / file_id(native_path)
+        folder.mkdir(parents=True, exist_ok=True)
+        cached_path = folder / self._cached_name(provider, identifier, native_path.suffix)
         native_path.replace(cached_path)
-        return cached_path.name
+        return cached_path.relative_to(root).as_posix()
+
+    def _pinned_cache(self: Self, provider: str, identifier: str, version: str) -> str | None:
+        if not version or self.config.disable_caching:
+            return None
+        for suffix in (".apk", ".xapk", ".zip"):
+            cached = self.config.temp_folder / self._cached_name(provider, identifier, suffix)
+            if cached.is_file() and get_apk_version(cached) == version:
+                return cached.name
+        return None
 
     def _run_apkeep(self: Self, app: APP, version: str = "") -> str:
         """Run apkeep CLI to fetch an APK from whichever provider the app's source selects."""
@@ -143,16 +161,9 @@ class Apkeep(Downloader):
         provider = self._provider_from_source(app.download_source)
         identifier = self._apkeep_identifier(package_name, version)
 
-        cached_apk = self.config.temp_folder / self._cached_name(provider, identifier, ".apk")
-        cached_zip = self.config.temp_folder / self._cached_name(provider, identifier, ".zip")
-
-        # If already downloaded from this provider, return it
-        if not self.config.disable_caching and cached_apk.exists():
-            logger.debug(f"{cached_apk.name} already downloaded.")
-            return cached_apk.name
-        if not self.config.disable_caching and cached_zip.exists():
-            logger.debug(f"{cached_zip.name} already zipped and exists.")
-            return cached_zip.name
+        if cached := self._pinned_cache(provider, identifier, version):
+            logger.debug(f"Reusing pinned apkeep download {cached}")
+            return cached
 
         # Apkeep can exit successfully after skipping a download; isolate output to reject leftovers.
         with TemporaryDirectory(dir=self.config.temp_folder) as temporary_output:
@@ -178,15 +189,15 @@ class Apkeep(Downloader):
             file_path = output_dir / f"{identifier}.apk"
             folder_path = output_dir / identifier
             if file_path.exists():
-                return self._claim_apkeep_output(file_path, provider, identifier)
+                return self._claim_apkeep_output(file_path, provider, identifier, pinned=bool(version))
             if folder_path.exists() and folder_path.is_dir():
                 zip_name = self._zip_apkeep_output(folder_path, output_dir / f"{identifier}.zip")
-                return self._claim_apkeep_output(output_dir / zip_name, provider, identifier)
+                return self._claim_apkeep_output(output_dir / zip_name, provider, identifier, pinned=bool(version))
             if found := self._find_apkeep_output(package_name, version, output_dir):
                 if found.is_dir():
                     zip_name = self._zip_apkeep_output(found, output_dir / f"{identifier}.zip")
-                    return self._claim_apkeep_output(output_dir / zip_name, provider, identifier)
-                return self._claim_apkeep_output(found, provider, identifier)
+                    return self._claim_apkeep_output(output_dir / zip_name, provider, identifier, pinned=bool(version))
+                return self._claim_apkeep_output(found, provider, identifier, pinned=bool(version))
             msg = "APK file or folder not found after apkeep execution."
             raise DownloadError(msg)
 

@@ -89,11 +89,7 @@ class ApkMirror(Downloader):
                 file_name = f"{app}.{extension}"
                 download_url = APK_MIRROR_BASE_URL + cast("str", possible_link.attrs["href"])
                 # Use cloudscraper + Referer so Cloudflare allows the binary download
-                self._download(
-                    download_url,
-                    file_name,
-                    referer=link,
-                )
+                file_name = self._download_apk(download_url, file_name, referer=link)
                 return file_name, download_url
         msg = f"Unable to extract force download for {app}"
         raise APKMirrorAPKDownloadError(msg, url=link)

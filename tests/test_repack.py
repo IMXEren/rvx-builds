@@ -28,7 +28,7 @@ class RepackSelectionTests(TestCase):
             spec.write_text(json.dumps({"supportedAbis": ["arm64-v8a"], "screenDensity": 450}))
             output = tmp / "instagram-repack.apkm"
 
-            self.assertTrue(repack.repack_apks(bundle, output, spec))
+            self.assertTrue(repack.repack_apks(bundle, output, repack.get_filters(spec)))
             with zipfile.ZipFile(output) as archive:
                 self.assertEqual(sorted(names), sorted(archive.namelist()))
 

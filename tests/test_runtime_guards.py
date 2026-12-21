@@ -270,7 +270,8 @@ class RuntimeGuardTests(TestCase):
                 file_name, _ = Apkeep(_apkeep_config(temp_folder)).latest_version(app)
 
         popen.assert_called_once()
-        self.assertEqual(file_name, "f-droid__com.example.apk")
+        self.assertEqual(Path(file_name).name, "f-droid__com.example.apk")
+        self.assertEqual(Path(file_name).parts[0], "apkeep-latest")
 
     def test_apkeep_omits_credential_flags_when_not_configured(self: Self) -> None:
         """A provider that doesn't need Google credentials shouldn't require APKEEP_EMAIL/TOKEN."""
@@ -305,15 +306,19 @@ class RuntimeGuardTests(TestCase):
         """Disabling caching must run apkeep even when a provider-qualified artifact exists."""
         with TemporaryDirectory() as tmp_dir:
             temp_folder = Path(tmp_dir)
-            cached = temp_folder / "f-droid__com.example.apk"
+            cached = temp_folder / "f-droid__com.example@1.0.apk"
             cached.write_bytes(b"stale")
             config = _apkeep_config(temp_folder)
             config.disable_caching = True
-            process = _ApkeepProcess(temp_folder / "com.example.apk")
+            process = _ApkeepProcess(temp_folder / "com.example@1.0.apk")
             app = cast("APP", SimpleNamespace(package_name="com.example", download_source="apkeep:f-droid"))
-            with patch("src.downloader.apkeep.Popen", side_effect=process.start) as popen:
-                Apkeep(config).latest_version(app)
+            with (
+                patch("src.downloader.apkeep.Popen", side_effect=process.start) as popen,
+                patch("src.downloader.apkeep.get_apk_version", return_value="1.0") as manifest,
+            ):
+                Apkeep(config).specific_version(app, "1.0")
             popen.assert_called_once()
+            manifest.assert_not_called()
             self.assertEqual(cached.read_bytes(), b"apk")
 
     def test_apkeep_rejects_google_play_version_pin(self: Self) -> None:

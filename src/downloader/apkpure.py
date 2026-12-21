@@ -89,7 +89,7 @@ class ApkPure(Downloader):
             msg = f"APKPure returned no file for {app.app_name}"
             raise APKPureAPKDownloadError(msg, url=app.download_source)
         file_name = f"{app.app_name}.{'apk' if asset.get('type') == 'APK' else 'xapk'}"
-        self._download(asset["url"], file_name)
+        file_name = self._download_apk(asset["url"], file_name)
         app.resolved_version = build.get("version_name") or None
         return file_name, cast("str", asset["url"])
 

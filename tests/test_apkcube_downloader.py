@@ -74,7 +74,7 @@ class ApkCubeDownloaderTests(TestCase):
         with (
             patch("src.downloader.apkcube.make_request") as request,
             patch.object(ApkCube, "_file_url", return_value=FILE_URL) as file_url,
-            patch.object(downloader, "_download") as download,
+            patch.object(downloader, "_download_apk", return_value="INSTAGRAM.apks") as download,
         ):
             file_name, url = downloader.specific_version(app, "456.0.0.53.78")
 

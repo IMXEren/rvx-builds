@@ -499,7 +499,7 @@ class APKMirrorDownloaderTests(TestCase):
             downloader.apk_type = "BUNDLE"
             with (
                 patch.object(downloader, "_extract_source", return_value=force_download_page),
-                patch.object(downloader, "_download") as download,
+                patch.object(downloader, "_download_apk", side_effect=lambda _url, name, **_opts: name) as download,
             ):
                 file_name, download_url = downloader._extract_force_download_link(
                     "https://www.apkmirror.com/apk/example/app/download/",
@@ -524,7 +524,7 @@ class APKMirrorDownloaderTests(TestCase):
             downloader = ApkMirror(_config(Path(tmp_dir)))
             with (
                 patch.object(downloader, "_extract_source", return_value=force_download_page),
-                patch.object(downloader, "_download") as download,
+                patch.object(downloader, "_download_apk", side_effect=lambda _url, name, **_opts: name) as download,
             ):
                 file_name, download_url = downloader._extract_force_download_link(
                     "https://www.apkmirror.com/apk/example/app/download/",

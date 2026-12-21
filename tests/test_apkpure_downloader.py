@@ -51,7 +51,7 @@ class ApkPureDownloaderTests(TestCase):
         downloader = ApkPure(cast("BuilderConfig", SimpleNamespace()))
         with (
             patch.object(ApkPure, "_versions", return_value=BUILDS),
-            patch.object(downloader, "_download") as download,
+            patch.object(downloader, "_download_apk", side_effect=lambda _url, name, **_opts: name) as download,
         ):
             file_name = (
                 downloader.latest_version(app) if version is None else downloader.specific_version(app, version)

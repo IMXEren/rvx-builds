@@ -22,7 +22,7 @@ class GitRelease(Downloader):
         host = host_for(source, self.config)
         release = host.release() if host else None
         download_url = release.asset(".*apk") if release else source
-        self._download(download_url, file_name=app.app_name)
+        file_name = self._download_apk(download_url, f"{app.app_name}.apk")
         if release is not None:
             update_changelog(source, release)
-        return app.app_name, download_url
+        return file_name, download_url

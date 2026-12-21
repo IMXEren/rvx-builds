@@ -203,7 +203,7 @@ class ApkCube(Downloader):
             raise VersionNotFoundError(msg, url=page_url)
         extension = file_name.rsplit(".", 1)[-1].lower()
         local_name = f"{app.app_name}.{extension if extension in FILE_EXTENSIONS else 'apk'}"
-        self._download(file_url, local_name)
+        local_name = self._download_apk(file_url, local_name)
         return local_name, file_url
 
     def specific_version(self: Self, app: APP, version: str) -> tuple[str, str]:

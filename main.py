@@ -8,7 +8,8 @@ from typing import Any
 from environs import Env
 from loguru import logger
 
-from src.app import APP, ApkDownloadCache, ResourceCache, ResourceKey
+from src.apks.artifacts import ApkDownloadCache
+from src.app import APP, ResourceCache, ResourceKey
 from src.config import BuilderConfig
 from src.downloader.download import Downloader
 from src.exceptions import AppNotFoundError, BuilderError, PatchesJsonLoadError, PatchingFailedError
@@ -30,7 +31,6 @@ from src.utils import (
 AppCaches = tuple[
     ApkDownloadCache,
     ResourceCache,
-    Lock,
     Lock,
     dict[ResourceKey, Lock],
     Lock,
@@ -56,7 +56,7 @@ def process_single_app(
     previous: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Process a single app and return its update info."""
-    download_cache, resource_cache, download_lock, resource_lock, resource_dl_locks, resource_dl_locks_lock = caches
+    download_cache, resource_cache, resource_lock, resource_dl_locks, resource_dl_locks_lock = caches
     logger.info(f"Trying to build {app_name}")
     try:
         app = get_app(config, app_name)
@@ -75,7 +75,7 @@ def process_single_app(
         app_all_patches = patcher.get_app_configs(app)
 
         # APK downloads use shared in-run caches unless the operator disables caching in config.
-        app.download_apk_for_patching(config, download_cache, download_lock)
+        app.download_apk_for_patching(config, download_cache)
 
         parser.include_exclude_patch(app, app_all_patches, patcher.patches_dict)
         app.build_revision = get_build_revision(previous, app.get_effective_version(), app.get_build_hash())
@@ -101,7 +101,7 @@ def process_single_app(
 def _build_caches() -> AppCaches:
     """Create cache containers and locks shared across app workers."""
     # Cache policy is enforced by callers, but the tuple shape stays stable for app-processing helpers.
-    return {}, {}, Lock(), Lock(), {}, Lock()
+    return ApkDownloadCache(), {}, Lock(), {}, Lock()
 
 
 def _record_failed_app(app_name: str, error: Exception, failed_apps: list[str]) -> None:

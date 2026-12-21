@@ -8,7 +8,6 @@ import os
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
 from types import SimpleNamespace
 from typing import Self, cast
 from unittest import TestCase
@@ -18,11 +17,12 @@ from zipfile import ZipFile
 import pytest
 from environs import Env
 
+from src.apks.artifacts import ApkDownloadCache
 from src.apks.repack import get_apk_version
 from src.app import APP
 from src.config import BuilderConfig
 from src.downloader.download import Downloader
-from src.exceptions import DownloadError
+from src.exceptions import DownloadError, VersionNotFoundError
 
 
 class _BinaryResponse:
@@ -30,6 +30,7 @@ class _BinaryResponse:
 
     status_code = 200
     text = ""
+    url = "https://example.test/file"
 
     def __init__(self: Self, body: bytes) -> None:
         """Store bytes so the downloader writes a real file during the test."""
@@ -48,6 +49,7 @@ class _BinaryResponse:
 
 def _config(temp_folder: Path) -> BuilderConfig:
     """Build only the config fields needed by the direct downloader."""
+    (temp_folder / "apkeditor.jar").write_bytes(b"editor")
     return cast(
         "BuilderConfig",
         # These are the downloader policy fields exercised by the tests without constructing the full env config.
@@ -74,6 +76,17 @@ def _write_zip(path: Path, names: list[str]) -> None:
             zip_file.writestr(name, b"content")
 
 
+def _apk_bytes(manifest: bytes) -> bytes:
+    output = BytesIO()
+    with ZipFile(output, "w") as archive:
+        archive.writestr("AndroidManifest.xml", manifest)
+    return output.getvalue()
+
+
+def _write_editor_output(command: list[str], **_kwargs: object) -> None:
+    _write_zip(Path(command[command.index("-o") + 1]), ["AndroidManifest.xml"])
+
+
 class DirectDownloadTests(TestCase):
     """Verify generic direct downloads handle patch bundle endpoints explicitly."""
 
@@ -82,16 +95,29 @@ class DirectDownloadTests(TestCase):
         with TemporaryDirectory() as tmp_dir:
             bundle_path = Path(tmp_dir) / "youtube.apkm"
             with ZipFile(bundle_path, "w") as bundle:
+                bundle.writestr("split_config.en.apk", b"language-split")
                 bundle.writestr("base.apk", b"inner-apk")
 
             with patch(
                 "src.apks.repack.APK",
-                return_value=SimpleNamespace(version_name="20.51.39"),
+                return_value=SimpleNamespace(version_name="20.51.39", get_android_manifest_xml=dict),
             ) as apk_parser:
                 version = get_apk_version(bundle_path)
 
         self.assertEqual("20.51.39", version)
         apk_parser.assert_called_once_with(b"inner-apk", raw=True)
+
+    def test_package_named_base_takes_precedence_over_split_version(self) -> None:
+        """A config split cannot supply the version when the base uses a package filename."""
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "demo.xapk"
+            with ZipFile(path, "w") as bundle:
+                bundle.writestr("split_config.en.apk", b"language")
+                bundle.writestr("app.demo.apk", b"base")
+            language = SimpleNamespace(version_name="old", get_android_manifest_xml=lambda: {"split": "config.en"})
+            base = SimpleNamespace(version_name="actual", get_android_manifest_xml=dict)
+            with patch("src.apks.repack.APK", side_effect=[language, base]):
+                self.assertEqual("actual", get_apk_version(path))
 
     def test_patch_bundle_direct_download_requests_octet_stream(self: Self) -> None:
         """ReVanced API's `.rvp` endpoint should be requested as raw binary content."""
@@ -246,6 +272,147 @@ class DirectDownloadTests(TestCase):
             self.assertEqual(payload.getvalue(), native.read_bytes())
             self.assertEqual(".apks", native.suffix)
 
+    def test_equal_size_and_missing_or_weak_validators_never_reuse_stale_apk(self) -> None:
+        """A mutable direct URL can replace an APK with a payload of the same length."""
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            downloader = Downloader(_config(root))
+            app = cast(
+                "APP",
+                SimpleNamespace(
+                    app_name="demo",
+                    app_version="latest",
+                    effective_cli_argsf="reseam-cli",
+                    download_dl="https://example.test/demo.apk",
+                ),
+            )
+            before, after = _apk_bytes(b"first"), _apk_bytes(b"other")
+            for etag in (None, 'W/"unchanged"'):
+                first, second = _BinaryResponse(before), _BinaryResponse(after)
+                for response in (first, second):
+                    if etag:
+                        response.headers["etag"] = etag
+                    else:
+                        response.headers.clear()
+                with (
+                    patch("src.downloader.download.session.get", side_effect=[first, second]),
+                    patch("src.downloader.download.get_apk_version", side_effect=["1.0", "2.0"]),
+                ):
+                    first_path = root / downloader.download_direct_apk(app)
+                    second_path = root / downloader.download_direct_apk(app)
+                self.assertNotEqual(first_path, second_path)
+                self.assertEqual((before, after), (first_path.read_bytes(), second_path.read_bytes()))
+                self.assertEqual("2.0", app.resolved_version)
+
+    def test_strong_validator_reuses_only_the_same_http_representation(self) -> None:
+        """A new ETag at the same URL selects distinct bytes even when their lengths match."""
+        before, after = _apk_bytes(b"data1"), _apk_bytes(b"data2")
+        first, repeated, changed = (_BinaryResponse(body) for body in (before, before, after))
+        first.headers["etag"] = repeated.headers["etag"] = '"first"'
+        changed.headers["etag"] = '"second"'
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            downloader = Downloader(_config(root))
+            app = cast(
+                "APP",
+                SimpleNamespace(
+                    app_name="demo",
+                    app_version="latest",
+                    effective_cli_argsf="reseam-cli",
+                    download_dl="https://example.test/demo.apk",
+                ),
+            )
+            with (
+                patch("src.downloader.download.session.get", side_effect=[first, repeated, changed]),
+                patch("src.downloader.download.get_apk_version", return_value=None),
+                patch.object(repeated, "iter_content", wraps=repeated.iter_content) as body,
+            ):
+                initial_path = downloader.download_direct_apk(app)
+                self.assertEqual(initial_path, downloader.download_direct_apk(app))
+                changed_path = downloader.download_direct_apk(app)
+            body.assert_not_called()
+            self.assertNotEqual(initial_path, changed_path)
+            self.assertEqual(before, (root / initial_path).read_bytes())
+            self.assertEqual(after, (root / changed_path).read_bytes())
+
+    def test_incomplete_apk_is_not_published_under_its_validator(self) -> None:
+        """Even with an ETag, a short response must leave no reusable raw artifact."""
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = _config(root)
+            app = cast(
+                "APP",
+                SimpleNamespace(
+                    app_name="demo",
+                    app_version="latest",
+                    effective_cli_argsf="reseam-cli",
+                    download_dl="https://example.test/demo.apk",
+                ),
+            )
+            response = _BinaryResponse(b"short")
+            response.headers.update({"content-length": "12", "etag": '"release"'})
+            with (
+                patch("src.downloader.download.session.get", return_value=response),
+                pytest.raises(DownloadError, match="Incomplete APK download"),
+            ):
+                Downloader(config).download_direct_apk(app)
+            self.assertTrue(response.closed)
+            self.assertFalse(any(path.is_file() for path in (root / "raw-apks").rglob("*")))
+
+    def test_pinned_source_version_must_match_manifest_not_listing(self) -> None:
+        """Declared metadata cannot let a pinned APK with a different version reach preparation."""
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_zip(root / "demo.apks", ["base.apk"])
+            downloader = Downloader(_config(root))
+            app = cast("APP", SimpleNamespace(app_name="demo", effective_cli_argsf="reseam-cli"))
+
+            def source(target: APP, version: str) -> tuple[str, str]:
+                target.resolved_version = version
+                return "demo.apks", "https://example.test/demo.apks"
+
+            with (
+                patch.object(downloader, "specific_version", side_effect=source),
+                patch("src.downloader.download.get_apk_version", return_value="2.0"),
+                patch("src.downloader.download.repack_apks") as repack,
+                pytest.raises(VersionNotFoundError, match=r"version 2\.0, but 1\.0"),
+            ):
+                downloader.download("1.0", app)
+            repack.assert_not_called()
+            self.assertFalse((root / "prepared-apks").exists())
+
+    def test_repack_reuses_only_matching_input_bytes_and_filters(self) -> None:
+        """A normalized device spec hits, but a new ABI or same-sized changed input misses."""
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = _config(root)
+            config.repack_split_apks = True
+            config.existing_downloaded_apks = ["demo"]
+            split = root / "demo.apks"
+            _write_zip(split, ["base.apk", "split_config.arm64_v8a.apk", "split_config.x86.apk"])
+            with ZipFile(split, "a") as archive:
+                archive.comment = b"initial"
+            config.device_spec.write_text('{"screenDensity":470,"supportedAbis":["arm64-v8a"]}', encoding="utf-8")
+            app = cast("APP", SimpleNamespace(app_name="demo", effective_cli_argsf="reseam-cli"))
+            from src.apks.repack import repack_apks  # noqa: PLC0415
+
+            with patch("src.downloader.download.repack_apks", wraps=repack_apks) as repack:
+                initial, _ = Downloader(config).download("latest", app)
+                config.device_spec.write_text('{"supportedAbis":["arm64-v8a"],"screenDensity":480}', encoding="utf-8")
+                self.assertEqual(initial, Downloader(config).download("latest", app)[0])
+                config.device_spec.write_text('{"supportedAbis":["x86"],"screenDensity":480}', encoding="utf-8")
+                x86, _ = Downloader(config).download("latest", app)
+                self.assertNotEqual(initial, x86)
+                with ZipFile(root / x86) as prepared:
+                    self.assertEqual(["base.apk", "split_config.x86.apk"], prepared.namelist())
+                with ZipFile(split, "a") as archive:
+                    archive.comment = b"changed"
+                changed, _ = Downloader(config).download("latest", app)
+                self.assertNotEqual(x86, changed)
+                config.disable_caching = True
+                self.assertEqual(changed, Downloader(config).download("latest", app)[0])
+            self.assertEqual(4, repack.call_count)
+
     def test_existing_apk_uses_documented_filename_and_never_discovers_source(self) -> None:
         """Local APKs can be built without configured mirrors, even for unknown apps."""
         with TemporaryDirectory() as directory, patch.dict(os.environ, {"EXISTING_DOWNLOADED_APKS": "demo"}):
@@ -258,7 +425,7 @@ class DirectDownloadTests(TestCase):
                 patch("src.downloader.factory.DownloaderFactory.discover_source") as discover,
                 patch("src.downloader.download.get_apk_version", return_value="2.1") as version,
             ):
-                app.download_apk_for_patching(config, {}, Lock())
+                app.download_apk_for_patching(config, ApkDownloadCache())
             discover.assert_not_called()
             version.assert_called_once_with(local)
             self.assertEqual(
@@ -277,8 +444,8 @@ class DirectDownloadTests(TestCase):
             before = original.read_bytes()
             app = APP("demo", "app.demo", config)
             with patch("src.downloader.download.get_apk_version", return_value="2.1"):
-                app.download_apk_for_patching(config, {}, Lock())
-            self.assertEqual(Path("prepared-apks/demo.apk.apks"), Path(app.download_file_name))
+                app.download_apk_for_patching(config, ApkDownloadCache())
+            self.assertEqual("demo.apk.apks", Path(app.download_file_name).name)
             self.assertEqual(before, original.read_bytes())
             self.assertEqual(before, (config.temp_folder / app.download_file_name).read_bytes())
 
@@ -310,7 +477,7 @@ class DirectDownloadTests(TestCase):
                         self.assertEqual((name, url), downloader.download("latest", app))
                     repack.assert_not_called()
                     merge.assert_not_called()
-                    self.assertEqual(Path("prepared-apks/demo.zip.apk"), Path(name))
+                    self.assertEqual("demo.zip.apk", Path(name).name)
                     self.assertEqual(payload, (root / name).read_bytes())
                     self.assertEqual(payload, original.read_bytes())
 
@@ -338,16 +505,19 @@ class DirectDownloadTests(TestCase):
             app = cast("APP", SimpleNamespace(app_name="demo", effective_cli_argsf="revanced-cli"))
             downloader = Downloader(config)
             with (
-                patch("src.apks.merge.subprocess.run") as editor,
+                patch("src.apks.merge.subprocess.run", side_effect=_write_editor_output) as editor,
                 patch("src.downloader.download.get_apk_version", return_value=None),
             ):
                 result = downloader.download("latest", app)
-                (config.temp_folder / result[0]).write_bytes(b"merged")
                 self.assertEqual(result, downloader.download("latest", app))
-            self.assertEqual(Path("prepared-apks/demo.apks-merged.apk"), Path(result[0]))
+            self.assertEqual("demo.apks-merged.apk", Path(result[0]).name)
             self.assertEqual("local://demo.apks", result[1])
-            self.assertEqual(2, editor.call_count)
+            editor.assert_called_once()
             self.assertTrue(original.is_file())
+            (config.temp_folder / config.apk_editor).write_bytes(b"different editor")
+            with patch("src.apks.merge.subprocess.run", side_effect=_write_editor_output) as new_editor:
+                self.assertNotEqual(result[0], downloader.download("latest", app)[0])
+            new_editor.assert_called_once()
 
     def test_missing_existing_apk_reports_expected_path(self) -> None:
         """A missing local input fails rather than falling back to an internet search."""
@@ -377,14 +547,14 @@ class DirectDownloadTests(TestCase):
             app_archive = Path(tmp_dir, "youtube_music.apk")
             _write_zip(app_archive, ["base.apk", "split_config.arm64_v8a.apk"])
 
-            with patch("src.apks.merge.subprocess.run") as subprocess_run:
+            with patch("src.apks.merge.subprocess.run", side_effect=_write_editor_output) as subprocess_run:
                 output_file = Downloader(config).convert_to_apk("youtube_music.apk")
 
             command = subprocess_run.call_args.args[0]
             self.assertTrue(app_archive.is_file())
-        self.assertEqual(Path("prepared-apks/youtube_music.apk-merged.apk"), Path(output_file))
+        self.assertEqual("youtube_music.apk-merged.apk", Path(output_file).name)
         self.assertIn(str(app_archive), command)
-        self.assertIn(str(Path(tmp_dir) / output_file), command)
+        self.assertEqual(Path(output_file).name, Path(command[command.index("-o") + 1]).name)
 
     def test_download_uses_apk_manifest_when_latest_source_does_not_resolve_version(self: Self) -> None:
         """A downloaded manifest is the final concrete-version fallback for opaque latest URLs."""

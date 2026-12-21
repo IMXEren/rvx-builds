@@ -2,33 +2,53 @@
 
 import os
 import zipfile
+from contextlib import closing
+from dataclasses import dataclass
+from enum import Enum, auto
+from hashlib import sha256
+from http import HTTPStatus
 from pathlib import Path
 from queue import PriorityQueue
 from shutil import copyfile
+from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import Any, Self
 from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
+lazy from collections.abc import Callable
 
 from loguru import logger
 from tqdm import tqdm
 lazy from curl_cffi import Response, Session
 
+from src.apks.artifacts import CopySpec, MergeSpec, Preparation, PreparedApkKey, RepackSpec, cache_id, file_id
 from src.apks.merge import merge_split_apks
-from src.apks.repack import get_apk_version, repack_apks
-from src.app import APP
-from src.exceptions import DownloadError
+from src.apks.repack import get_apk_version, get_filters, repack_apks
+from src.exceptions import DownloadError, VersionNotFoundError
 from src.githosts import auth_headers
 from src.githosts.base import MAX_REDIRECTS, REDIRECT_STATUSES, same_origin
 from src.patchers import patcher_for
 from src.signals import get_process_cancel_token
 from src.utils import handle_request_response, implement_method, request_timeout, session
+lazy from src.app import APP
 lazy from src.config import BuilderConfig
 
 # Extensions that are always treated as split APK bundles and repacked when a device spec is available.
 SPLIT_APK_EXTENSIONS = (".apkm", ".apks", ".xapk", ".zip")
 _PREPARED_APKS = "prepared-apks"
-_DIRECT_APKS = "direct-apks"
+_RAW_APKS = "raw-apks"
+
+
+class _DownloadIdentity(Enum):
+    RESOURCE = auto()
+    VALIDATED_APK = auto()
+    CONTENT_APK = auto()
+
+
+@dataclass(frozen=True, slots=True)
+class _DownloadTarget:
+    path: Path
+    identity: _DownloadIdentity
 
 
 class Downloader(object):
@@ -89,96 +109,114 @@ class Downloader(object):
         msg = "Too many authenticated download redirects"
         raise DownloadError(msg, url=url)
 
-    def _download(
-        self: Self,
+    def _download(self, url: str, file_name: str) -> None:
+        target = _DownloadTarget(self.config.temp_folder / file_name, _DownloadIdentity.RESOURCE)
+        self._stream_download(url, file_name, lambda _response: target)
+
+    def _download_apk(self, url: str, file_name: str, *, referer: str | None = None) -> str:
+        """Download an APK or split archive into its own raw artifact slot."""
+        output = self._stream_download(
+            url,
+            file_name,
+            lambda response: self._apk_download_target(url, file_name, response),
+            referer=referer,
+        )
+        return output.relative_to(self.config.temp_folder).as_posix()
+
+    def _stream_download(
+        self,
         url: str,
         file_name: str,
-        http_session: Session | None = None,
+        target_for: Callable[[Response], _DownloadTarget],
         *,
         referer: str | None = None,
-    ) -> None:
-        """Download a file from url to the configured temp folder.
-
-        Parameters
-        ----------
-        url : str
-            URL to download from.
-        file_name : str
-            Name of the file to save.
-        http_session : Session | None
-            Optional HTTP session to use for the request. Defaults to the shared
-            plain requests.Session. Pass apkmirror_scraper for APKMirror URLs so
-            that Cloudflare challenges are solved transparently.
-        referer : str | None
-            Download page URL when the source requires a Referer header.
-        """
+    ) -> Path:
         if not url:
             msg = "No url provided to download"
             raise DownloadError(msg)
-        # Resolve the final target once so existence, size checks, and atomic publishing all reference the same path.
-        file_path = self.config.temp_folder.joinpath(file_name)
         if self.config.dry_run:
             logger.debug(f"Skipping download of {file_name} from {url}. Dry run is enabled.")
-            return
+            return self.config.temp_folder / file_name
 
-        # Use the caller-supplied session (e.g. cloudscraper for APKMirror) or
-        # fall back to the module-level plain requests session.
-        effective_session = http_session if http_session is not None else session
-
-        response = self._open_download(url, effective_session, referer)
-        try:
+        with closing(self._open_download(url, session, referer)) as response:
             handle_request_response(response, url)
-        except Exception:
-            response.close()
-            raise
-        total = int(response.headers.get("content-length", 0))
+            target = target_for(response)
+            apk = target.identity is not _DownloadIdentity.RESOURCE
+            if apk and response.status_code == HTTPStatus.PARTIAL_CONTENT:
+                msg = f"Unexpected partial APK response for {file_name}"
+                raise DownloadError(msg, url=url)
+            expected_size = int(response.headers.get("content-length", 0))
+            if apk and response.headers.get("content-encoding", "identity").lower() != "identity":
+                expected_size = 0
+            if self._reuse_download(target, expected_size):
+                logger.debug(f"Reusing {file_name} from {url}")
+                return target.path
+            return self._publish_download(response, target, url, file_name, expected_size)
 
-        if not self.config.disable_caching:
-            # An interrupted parallel worker can leave a partial artifact, so size must match before reuse.
-            existing_size = self._existing_file_size(file_path)
-            if self._existing_download_is_complete(existing_size, total):
-                logger.debug(f"Skipping download of {file_name} from {url}. File already exists with expected size.")
-                response.close()
-                return
-            if existing_size is not None:
-                logger.warning(
-                    f"Re-downloading {file_name} from {url}; "
-                    f"existing size {existing_size} differs from expected {total}.",
-                )
-        elif file_path.exists():
-            # DISABLE_CACHING means the caller wants a fresh artifact even when a same-sized file is already present.
-            logger.debug(f"Ignoring cached {file_name} because caching is disabled.")
+    def _reuse_download(self, target: _DownloadTarget, expected_size: int) -> bool:
+        if self.config.disable_caching or target.identity is _DownloadIdentity.CONTENT_APK:
+            return False
+        return self._existing_download_is_complete(self._existing_file_size(target.path), expected_size)
 
+    def _publish_download(
+        self,
+        response: Response,
+        target: _DownloadTarget,
+        url: str,
+        file_name: str,
+        expected_size: int,
+    ) -> Path:
         logger.info(f"Trying to download {file_name} from {url}")
         self._QUEUE_LENGTH += 1
         start = perf_counter()
-        bar = tqdm(
+        digest = sha256() if target.identity is _DownloadIdentity.CONTENT_APK else None
+        path = target.path
+        partial = path.with_name(f".{path.name}.{uuid4().hex}.part")
+        progress = tqdm(
             desc=file_name,
-            total=total,
+            total=expected_size,
             unit="iB",
             unit_scale=True,
             unit_divisor=1024,
             colour="green",
         )
-        # Each worker writes to a unique temp file so another thread can never observe a half-written final artifact.
-        partial_file_path = file_path.with_name(f".{file_path.name}.{uuid4().hex}.part")
         try:
-            with partial_file_path.open("wb") as dl_file, bar:
+            with progress as bar, partial.open("wb") as stream:
                 for chunk in response.iter_content(self._CHUNK_SIZE):
                     get_process_cancel_token().raise_if_cancelled()
-                    size = dl_file.write(chunk)
-                    bar.update(size)
-            # Atomic replace publishes the completed download only after all bytes are written.
-            partial_file_path.replace(file_path)
-        except Exception:
-            # Failed downloads should not poison the cache path for the next retry.
-            partial_file_path.unlink(missing_ok=True)
-            raise
+                    if digest is not None:
+                        digest.update(chunk)
+                    bar.update(stream.write(chunk))
+            if target.identity is not _DownloadIdentity.RESOURCE and not self._existing_download_is_complete(
+                partial.stat().st_size,
+                expected_size,
+            ):
+                msg = f"Incomplete APK download for {file_name}"
+                raise DownloadError(msg, url=url)
+            if target.identity is not _DownloadIdentity.RESOURCE and self._apk_content_suffix(partial) is None:
+                msg = f"Response for {file_name} is not an APK or split archive"
+                raise DownloadError(msg, url=url)
+            if digest is not None:
+                path = path.parent / digest.hexdigest() / path.name
+                path.parent.mkdir(exist_ok=True)
+            partial.replace(path)
         finally:
-            # Closing the streamed response releases the connection after body copy or write failure.
-            response.close()
+            partial.unlink(missing_ok=True)
         self._QUEUE.put((perf_counter() - start, file_name))
         logger.debug(f"Downloaded {file_name}")
+        return path
+
+    def _apk_download_target(self, url: str, file_name: str, response: Response) -> _DownloadTarget:
+        etag = response.headers.get("etag", "")
+        root = self.config.temp_folder / _RAW_APKS
+        if etag.startswith('"') and etag.endswith('"'):
+            directory = root / cache_id(url, str(response.url), etag)
+            identity = _DownloadIdentity.VALIDATED_APK
+        else:
+            directory = root / "content"
+            identity = _DownloadIdentity.CONTENT_APK
+        directory.mkdir(parents=True, exist_ok=True)
+        return _DownloadTarget(directory / Path(file_name).name, identity)
 
     def extract_download_link(self: Self, page: str, app: str) -> tuple[str, str]:
         """Extract download link from web page."""
@@ -209,7 +247,7 @@ class Downloader(object):
                 names = archive.namelist()
                 if "AndroidManifest.xml" in names:
                     return ".apk"
-                if any(name.endswith(".apk") for name in names):
+                if any(name.lower().endswith(".apk") for name in names):
                     return ".apks"
         except zipfile.BadZipFile:
             pass
@@ -231,23 +269,37 @@ class Downloader(object):
         file_path = self.config.temp_folder / file_name
         if not file_path.exists():
             return file_name
-        output = self._prepared_dir(file_name) / f"{file_path.name}-repack{suffix}"
-        if repack_apks(file_path, self.config.temp_folder / output, self.config.device_spec):
-            return str(output)
-        logger.error(f"Failed to repack {file_name}")
-        return file_name
+        filters = get_filters(self.config.device_spec)
+        return self._prepare_cached(file_name, RepackSpec(filters, suffix), f"{file_path.name}-repack{suffix}")
 
-    def _prepared_dir(self: Self, file_name: str) -> Path:
-        directory = Path(file_name).parent
-        if directory.name != _PREPARED_APKS:
-            directory /= _PREPARED_APKS
-        (self.config.temp_folder / directory).mkdir(parents=True, exist_ok=True)
-        return directory
+    def _prepare_cached(self: Self, file_name: str, operation: Preparation, output_name: str) -> str:
+        root = self.config.temp_folder
+        source = root / file_name
+        key = PreparedApkKey(file_id(source), operation)
+        output = Path(_PREPARED_APKS) / key.cache_id() / output_name
+        target = root / output
+        if not self.config.disable_caching and self._existing_file_size(target):
+            logger.debug(f"Reusing prepared APK {output_name}")
+            return output.as_posix()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=target.parent) as temporary:
+            staged = Path(temporary) / output_name
+            match operation:
+                case RepackSpec(filters, _):
+                    if not repack_apks(source, staged, filters):
+                        return file_name
+                case CopySpec():
+                    copyfile(source, staged)
+                case MergeSpec():
+                    merge_split_apks(root / self.config.apk_editor, source, staged)
+            if not self._existing_file_size(staged):
+                msg = f"APK preparation produced no data for {output_name}"
+                raise DownloadError(msg)
+            staged.replace(target)
+        return output.as_posix()
 
     def _copy_with_suffix(self: Self, file_name: str, suffix: str) -> str:
-        output = self._prepared_dir(file_name) / (Path(file_name).name + suffix)
-        copyfile(self.config.temp_folder / file_name, self.config.temp_folder / output)
-        return str(output)
+        return self._prepare_cached(file_name, CopySpec(suffix), Path(file_name).name + suffix)
 
     def convert_to_apk(self: Self, file_name: str) -> str:
         """Merge split APKs without modifying the download or local input."""
@@ -255,10 +307,11 @@ class Downloader(object):
         if file_path.suffix.lower() == ".apk" and self._looks_like_patchable_apk(file_path):
             return file_name
 
-        output = self._prepared_dir(file_name) / f"{file_path.name}-merged.apk"
-        merge_split_apks(self.config.temp_folder / self.config.apk_editor, file_path, self.config.temp_folder / output)
-        logger.info(f"Converted {file_name} to apk.")
-        return str(output)
+        editor = self.config.temp_folder / self.config.apk_editor
+        if not editor.is_file():
+            msg = f"APKEditor not found: {editor}"
+            raise DownloadError(msg)
+        return self._prepare_cached(file_name, MergeSpec(file_id(editor)), f"{file_path.name}-merged.apk")
 
     @staticmethod
     def _looks_like_patchable_apk(file_path: Path) -> bool:
@@ -275,11 +328,12 @@ class Downloader(object):
         """Repack or merge APK inputs according to the selected patcher's input policy."""
         path = self.config.temp_folder / file_name
         suffix = path.suffix.lower()
-        if suffix in {"", ".apk", ".zip"} and path.is_file():
+        if suffix in ("", ".apk", *SPLIT_APK_EXTENSIONS) and path.is_file():
             detected = self._apk_content_suffix(path)
             if detected == ".apk":
                 return file_name if suffix == detected else self._copy_with_suffix(file_name, detected)
-            suffix = detected or suffix
+            if detected and suffix in {"", ".apk", ".zip"}:
+                suffix = detected
 
         file_name = self._repack_if_needed(file_name, suffix)
         if suffix in patcher_for(app.effective_cli_argsf).split_inputs:
@@ -302,33 +356,31 @@ class Downloader(object):
         """Download an explicit URL and prepare it just like a source-backed APK."""
         suffix = Path(urlsplit(app.download_dl).path).suffix.lower()
         extension = suffix if suffix in SPLIT_APK_EXTENSIONS else ".apk"
-        root = Path(_DIRECT_APKS) / APP.generate_filename(app.download_dl)
-        file_name = str(root / f"{app.app_name}{extension}")
-        if not self.config.dry_run:
-            (self.config.temp_folder / root).mkdir(parents=True, exist_ok=True)
-        self.direct_download(app.download_dl, file_name)
+        file_name = self._download_apk(app.download_dl, f"{app.app_name}{extension}")
         requested = app.app_version or "latest"
-        app.resolved_version = requested
+        app.resolved_version = None
         if self.config.dry_run:
+            app.resolved_version = requested
             return file_name
-        prepared = self._prepare_patch_input(file_name, app)
-        self._resolve_version_from_download(prepared, app)
-        return prepared
+        self._resolve_version_from_download(file_name, app, requested)
+        return self._prepare_patch_input(file_name, app)
 
     @staticmethod
     def _has_concrete_version(version: str | None) -> bool:
         """Return whether a version is more specific than the latest-release selector."""
         return bool(version and version.strip().casefold() != "latest")
 
-    def _resolve_version_from_download(self: Self, file_name: str, app: APP) -> None:
-        """Use the downloaded manifest as the final source of a concrete version."""
-        if self._has_concrete_version(app.resolved_version):
-            return
-
-        resolved_version = get_apk_version(self.config.temp_folder / file_name)
-        if resolved_version:
-            app.resolved_version = resolved_version
-            logger.info(f"Resolved {resolved_version} for {app.app_name} from the downloaded APK manifest.")
+    def _resolve_version_from_download(self: Self, file_name: str, app: APP, requested: str) -> None:
+        """Prefer the actual manifest and reject a confirmed mismatch before preparation."""
+        actual = get_apk_version(self.config.temp_folder / file_name)
+        if actual is not None:
+            if self._has_concrete_version(requested) and actual != requested:
+                msg = f"Downloaded {app.app_name} version {actual}, but {requested} was requested."
+                raise VersionNotFoundError(msg)
+            app.resolved_version = actual
+            logger.info(f"Resolved {actual} for {app.app_name} from the APK manifest.")
+        elif not self._has_concrete_version(app.resolved_version):
+            app.resolved_version = requested
 
     def download(self: Self, version: str, app: APP, **kwargs: Any) -> tuple[str, str]:
         """Public function to download apk to patch.
@@ -351,14 +403,8 @@ class Downloader(object):
         else:
             file_name, app_dl = self.latest_version(app, **kwargs)
 
-        output_file_name = self._prepare_patch_input(file_name, app, local=local)
-
-        # Source pages are preferred, but the resulting APK manifest is the final fallback for unresolved latest URLs.
-        self._resolve_version_from_download(output_file_name, app)
-        if not self._has_concrete_version(app.resolved_version):
-            app.resolved_version = requested_version
-
-        return output_file_name, app_dl
+        self._resolve_version_from_download(file_name, app, requested_version)
+        return self._prepare_patch_input(file_name, app, local=local), app_dl
 
     def direct_download(self: Self, dl: str, file_name: str) -> None:
         """Download from DL."""

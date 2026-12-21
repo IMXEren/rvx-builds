@@ -76,7 +76,7 @@ class UptodownDownloaderTests(TestCase):
         with (
             patch.object(UptoDown, "_api_get", side_effect=_api),
             patch("src.downloader.uptodown.make_request", side_effect=_without_variants()),
-            patch.object(downloader, "_download") as download,
+            patch.object(downloader, "_download_apk", side_effect=lambda _url, name, **_opts: name) as download,
         ):
             file_name, url = downloader.specific_version(_app(), "1.0")
 
@@ -97,7 +97,7 @@ class UptodownDownloaderTests(TestCase):
         with (
             patch.object(UptoDown, "_api_get", side_effect=_api),
             patch("src.downloader.uptodown.make_request", side_effect=[VERSIONS, _Response(), variants]),
-            patch.object(downloader, "_download") as download,
+            patch.object(downloader, "_download_apk", side_effect=lambda _url, name, **_opts: name) as download,
         ):
             downloader.specific_version(_app(), "1.0")
 
@@ -116,7 +116,7 @@ class UptodownDownloaderTests(TestCase):
                 ),
             ),
             patch("src.downloader.uptodown.make_request", side_effect=_without_variants()),
-            patch.object(downloader, "_download"),
+            patch.object(downloader, "_download_apk", side_effect=lambda _url, name, **_opts: name),
         ):
             file_name, _url = downloader.latest_version(app)
 
