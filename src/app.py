@@ -15,6 +15,7 @@ from loguru import logger
 from src._bundle_selector import parse_patch_selection
 from src.apks.artifacts import ApkDownloadCache, ApkDownloadKey, CachedApk, TargetVersionCode, file_id
 from src.apks.signing import signing_key_from_env
+from src.apks.version_selector import LATEST_APK_VERSION, normalize_apk_version
 from src.downloader.sources import APKEEP, apk_sources
 from src.exceptions import BuilderError, DownloadError, PatchingFailedError
 from src.githosts import host_for
@@ -61,7 +62,7 @@ class APP(object):
         """
         self.app_name = app_name
         # Keep the requested selector separate from the concrete version discovered by a download source.
-        self.app_version: str | None = config.env.str(f"{app_name}_VERSION".upper(), None)
+        self.app_version = normalize_apk_version(config.env.str(f"{app_name}_VERSION".upper(), None))
         self.resolved_version: str | None = None
         # Capture whether the env explicitly set a version, BEFORE patches selects a recommended default.
         self._env_version_set: bool = self.app_version is not None
@@ -130,7 +131,7 @@ class APP(object):
         from src.downloader.download import Downloader  # noqa: PLC0415
         from src.downloader.factory import DownloaderFactory  # noqa: PLC0415
 
-        requested = self.app_version or "latest"
+        requested = self.app_version or LATEST_APK_VERSION
         direct = bool(self.download_dl)
         if not direct and self.app_name in config.existing_downloaded_apks:
             self.download_file_name, self.download_dl = Downloader(config).download(requested, self)
@@ -188,7 +189,7 @@ class APP(object):
 
     def get_effective_version(self: Self) -> str:
         """Return the downloaded version, falling back to the requested selector when it cannot be discovered."""
-        return getattr(self, "resolved_version", None) or self.app_version or "latest"
+        return getattr(self, "resolved_version", None) or self.app_version or LATEST_APK_VERSION
 
     def get_download_cache_key(
         self,
@@ -203,12 +204,12 @@ class APP(object):
         profile = (self.apkeep_device_name or "") if google_play else ""
         properties = (self.apkeep_device_file or "") if google_play else ""
         property_file = pathlib.Path(properties) if properties else None
-        versions = candidates or (self.app_version or "latest",)
+        versions = candidates or (self.app_version or LATEST_APK_VERSION,)
         # A mirror may resolve through a default ABI outside the requested build list.
         codes = frozenset(
             TargetVersionCode(version, abi, code)
             for version, by_abi in self.compatible_version_codes.items()
-            if "latest" in versions or version in versions
+            if LATEST_APK_VERSION in versions or version in versions
             for abi, version_codes in by_abi.items()
             for code in version_codes
         )

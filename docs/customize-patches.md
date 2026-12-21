@@ -516,17 +516,24 @@ secrets` in the format -
     ```
     Set `GLOBAL_NORMALIZE_PATCH_NAMES=False` or `<APP_NAME>_NORMALIZE_PATCH_NAMES=False`
     to match the source's exact names instead.
-13. <a id="app-version"></a>If you want to build a specific version or latest version. Add `version` in `.env` file
-    or in `ENVS` in `GitHub secrets` in the format -
-    ```ini
-    <APP_NAME>_VERSION=<VERSION>
-    ```
-    Example:
+13. <a id="app-version"></a>**App version**
+
+    - **Unset or empty:** Use the newest version advertised by the patch bundles that the source
+      can provide. If the bundles name no versions, use the source's `latest`.
+    - **Exact version:** Request that version. If the APK manifest can be read and reports a
+      different version, reject the APK.
+    - **`latest`:** Ask the selected source for its newest build without filtering by the patch
+      bundles' version list. APKMirror looks for a stable release. Other sources may return
+      prereleases. Explicit `latest` is experimental and runs the backend with its version-check override.
+
     ```ini
     YOUTUBE_VERSION=17.31.36
-    YOUTUBE_MUSIC_VERSION=X.X.X
-    TWITTER_VERSION=latest # whatever latest is available (including beta)
+    TWITTER_VERSION=latest
     ```
+
+    For direct URLs and local APKs, `latest` uses the supplied artifact and reads its version from
+    the manifest. It does not look for a newer file elsewhere. Build names and metadata use the
+    resolved version when available.
 14. <a id="app-dl"></a>If you have your personal source for apk to be downloaded. You can also provide that and tool
     will not scrape links from apk sources. Add `dl` in `.env` file or in `ENVS` in `GitHub secrets` in
     the format -
@@ -537,8 +544,8 @@ secrets` in the format -
     ```ini
     YOUTUBE_DL=https://d.apkpure.com/b/APK/com.google.android.youtube?version=latest
     ```
-    Use a direct APK or split archive URL. If you also set `<APP_NAME>_VERSION`,
-    it must match the version in the APK manifest when that version can be read.
+    Use a direct APK or split archive URL. A concrete version must match the APK manifest when
+    that version can be read. Set `<APP_NAME>_VERSION=latest` to accept the version at that URL.
 15. <a id="telegram-support"></a>For Telegram Upload.
     1. Set up a telegram channel, send a message to it and forward the message to
        this telegram [bot](https://t.me/username_to_id_bot)
@@ -573,7 +580,7 @@ secrets` in the format -
     <img src="https://i.imgur.com/FxOtiGs.png" width="600" style="left">
 
     Here's the [another sample](/.env.example) in file format.<br>
-    `#` are used to comment out lines. For example, `# APP_NAME_VERSION=latest_supported` is simply used to depict the latest supported the patch version.
+    Lines starting with `#` are comments. Leave `APP_NAME_VERSION` unset to use the patch bundles' recommendation.
 
 21. <a id="workflow-permission"></a>Make your Action has write access. If not click here: https://github.com/OWNER/REPO/settings/actions. In the bottom give read and write access to Actions.
 

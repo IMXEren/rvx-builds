@@ -6,6 +6,7 @@ from typing import Any, ClassVar, Self, cast
 from loguru import logger
 
 from src.apks.variant_sorter import Arch
+from src.apks.version_selector import LATEST_APK_VERSION
 from src.apks.version_sorter import VersionSorter
 from src.exceptions import AppNotFoundError
 from src.patchers import patcher_for
@@ -346,7 +347,7 @@ class Patches(object):
         patches.
         """
         patches = self.patches_dict[app]
-        version = "latest"
+        version = LATEST_APK_VERSION
         with contextlib.suppress(StopIteration):
             version = next(i["version"] for i in patches if i["version"] != "all")
         return patches, version
@@ -366,7 +367,7 @@ class Patches(object):
         bool
             True if the version is experimental
         """
-        return app_version == "latest" or app_version > recommended_version or app_version < recommended_version
+        return app_version == LATEST_APK_VERSION or app_version != recommended_version
 
     def get_app_configs(self: Self, app: APP) -> list[PatchInfo]:
         """The function `get_app_configs` returns configurations for a given app.

@@ -3,6 +3,7 @@
 # Cache policy bugs can silently reuse stale artifacts, so these tests exercise the public resource path.
 # ruff: noqa: PT009
 
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Lock
@@ -11,15 +12,18 @@ from typing import TYPE_CHECKING, Self, cast
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from environs import Env
+
 from src._bundle_selector import PatchBase
 from src.apks.artifacts import ApkDownloadCache, CachedApk
 from src.apks.variant_sorter import Arch
 from src.apks.version_fallback import VersionFallback
 from src.app import APP, ResourceCache, ResourceKey
+from src.config import BuilderConfig
 from src.patchers import DEFAULT_CLI_PROFILE, BundleAssetFilter, patcher_for
+from src.patches import Patches
 
 if TYPE_CHECKING:
-    from src.config import BuilderConfig
     from src.downloader.download import Downloader
 
 
@@ -74,6 +78,24 @@ class AppVersionStateTests(TestCase):
         self.assertIs(PatchBase.APP, app.selection_base)
         self.assertEqual([(True, "universal-patch")], app.selection_overrides)
         warning.assert_not_called()
+
+    def test_explicit_latest_skips_compatible_version_fallback(self) -> None:
+        """An unset selector tries compatible versions, while latest delegates to the mirror."""
+        env = {"DEMO_DL_SOURCE": "https://example.test/demo", "DISABLE_CACHING": "true"}
+        for configured, expected in (("", "2.0"), (" Latest ", "latest"), ("1.0", "1.0")):
+            with self.subTest(configured=configured), patch.dict(os.environ, env | {"DEMO_VERSION": configured}):
+                config = BuilderConfig(Env())
+                app = APP("demo", "app.demo", config)
+                app.compatible_versions = {"1.0", "2.0"}
+                patcher = Patches.__new__(Patches)
+                with patch.object(patcher, "get", return_value=([], "1.0")):
+                    patcher.get_app_configs(app)
+                downloader = Mock()
+                downloader.download.return_value = ("demo.apk", "https://example.test/demo.apk")
+                with patch("src.downloader.factory.DownloaderFactory.create_downloader", return_value=downloader):
+                    app.download_apk_for_patching(config, ApkDownloadCache())
+                downloader.download.assert_called_once_with(expected, app)
+                self.assertEqual(bool(configured), app.experiment)
 
     def test_version_fallback_resolves_candidate_without_overwriting_latest_selector(self: Self) -> None:
         """A successful fallback candidate is concrete download state, not a replacement request selector."""

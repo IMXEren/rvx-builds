@@ -24,6 +24,7 @@ lazy from curl_cffi import Response, Session
 from src.apks.artifacts import CopySpec, MergeSpec, Preparation, PreparedApkKey, RepackSpec, cache_id, file_id
 from src.apks.merge import merge_split_apks
 from src.apks.repack import get_apk_version, get_filters, repack_apks
+from src.apks.version_selector import LATEST_APK_VERSION, normalize_apk_version
 from src.exceptions import DownloadError, VersionNotFoundError
 from src.githosts import auth_headers
 from src.githosts.base import MAX_REDIRECTS, REDIRECT_STATUSES, same_origin
@@ -357,7 +358,7 @@ class Downloader(object):
         suffix = Path(urlsplit(app.download_dl).path).suffix.lower()
         extension = suffix if suffix in SPLIT_APK_EXTENSIONS else ".apk"
         file_name = self._download_apk(app.download_dl, f"{app.app_name}{extension}")
-        requested = app.app_version or "latest"
+        requested = normalize_apk_version(app.app_version) or LATEST_APK_VERSION
         app.resolved_version = None
         if self.config.dry_run:
             app.resolved_version = requested
@@ -368,7 +369,7 @@ class Downloader(object):
     @staticmethod
     def _has_concrete_version(version: str | None) -> bool:
         """Return whether a version is more specific than the latest-release selector."""
-        return bool(version and version.strip().casefold() != "latest")
+        return normalize_apk_version(version) not in (None, LATEST_APK_VERSION)
 
     def _resolve_version_from_download(self: Self, file_name: str, app: APP, requested: str) -> None:
         """Prefer the actual manifest and reject a confirmed mismatch before preparation."""
@@ -388,7 +389,7 @@ class Downloader(object):
         :param version: version to download
         :param app: App to download
         """
-        requested_version = version or "latest"
+        requested_version = normalize_apk_version(version) or LATEST_APK_VERSION
         # Each call is a fresh resolution attempt (including each VersionFallback candidate).
         app.resolved_version = None
         if self.config.dry_run:
@@ -398,7 +399,7 @@ class Downloader(object):
         if local:
             file_name = self._local_apk_name(app)
             app_dl = f"local://{file_name}"
-        elif requested_version != "latest":
+        elif requested_version != LATEST_APK_VERSION:
             file_name, app_dl = self.specific_version(app, requested_version)
         else:
             file_name, app_dl = self.latest_version(app, **kwargs)
