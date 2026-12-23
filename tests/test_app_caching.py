@@ -101,7 +101,7 @@ class AppVersionStateTests(TestCase):
         """A successful fallback candidate is concrete download state, not a replacement request selector."""
         app = cast(
             "APP",
-            SimpleNamespace(app_name="YOUTUBE", app_version="latest", resolved_version=None),
+            SimpleNamespace(app_name="YOUTUBE", app_version="latest", resolved_version=None, target_abis=None),
         )
         downloader = cast(
             "Downloader",
@@ -146,6 +146,7 @@ class AppVersionStateTests(TestCase):
         app.app_version = "latest"
         app.resolved_version = None
         app.download_dl = "https://example.test/YOUTUBE.apk"
+        app.target_abis = None
         app.effective_cli_argsf = "revanced-cli"
         config = cast(
             "BuilderConfig",
@@ -232,6 +233,7 @@ class AppCachingTests(TestCase):
         app.__dict__["_env_version_set"] = True
         app.compatible_versions = set()
         app.archs_to_build = ["arm64-v8a"]
+        app.target_abis = ["arm64-v8a"]
         app.compatible_version_codes = {}
         config = _apk_cache_config()
         cached = CachedApk("YOUTUBE.apk", "https://example.test/YOUTUBE.apk", "20.51.39")
@@ -255,6 +257,7 @@ class AppCachingTests(TestCase):
         app.package_name = "com.google.android.youtube"
         app.compatible_versions = set()
         app.archs_to_build = ["arm64-v8a"]
+        app.target_abis = ["arm64-v8a"]
         app.compatible_version_codes = {}
         config = _apk_cache_config()
         merged_key = app.get_download_cache_key(config)
@@ -284,9 +287,9 @@ class AppCachingTests(TestCase):
         app.compatible_version_codes = {"1.0": {Arch.ARM64_V8A: {10}, Arch.X86: {20}}}
         app.archs_to_build = ["x86", "x86_64"]
         config = _apk_cache_config()
+        app.target_abis = None
         original = app.get_download_cache_key(config)
-        # APKMirror's resolver uses arm64 for a multi-ABI request, even if it isn't listed here.
-        app.compatible_version_codes["1.0"][Arch.ARM64_V8A] = {11}
+        app.target_abis = ["x86", "x86_64"]
         self.assertNotEqual(original, app.get_download_cache_key(config))
         app.archs_to_build = ["x86"]
         explicit = app.get_download_cache_key(config)

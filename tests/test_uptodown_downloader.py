@@ -9,7 +9,10 @@ from typing import TYPE_CHECKING, Any, Self, cast
 from unittest import TestCase
 from unittest.mock import patch
 
+import pytest
+
 from src.downloader.uptodown import UptoDown
+from src.exceptions import VersionNotFoundError
 
 if TYPE_CHECKING:
     from src.app import APP
@@ -23,17 +26,23 @@ class _Response(SimpleNamespace):
 
     status_code: int = 200
     payload: Any = None
+    text: str = ""
 
     def json(self: Self) -> Any:
         """Return the stored JSON payload."""
         return self.payload
 
 
-def _app() -> APP:
+def _app(target_abis: list[str] | None = None) -> APP:
     """Build the APP fields the Uptodown downloader reads."""
     return cast(
         "APP",
-        SimpleNamespace(app_name="EXAMPLE", package_name="com.example.app", download_source=SOURCE),
+        SimpleNamespace(
+            app_name="EXAMPLE",
+            package_name="com.example.app",
+            download_source=SOURCE,
+            target_abis=target_abis,
+        ),
     )
 
 
@@ -43,7 +52,8 @@ def _api(path: str) -> dict[str, Any]:
         "/apps/byPackagename/com.example.app": {"appID": 42},
         "/v3/apps/42/device/0": {"urlShare": "https://example-app.uptodown.com/android"},
         "/apps/42/file/200/downloadUrl?update=0": {"downloadURL": "https://dw.uptodown.com/dwn/second"},
-        "/apps/42/file/300/downloadUrl?update=0": {"downloadURL": "https://dw.uptodown.com/dwn/variant"},
+        "/apps/42/file/300/downloadUrl?update=0": {"downloadURL": "https://dw.uptodown.com/dwn/v7"},
+        "/apps/42/file/400/downloadUrl?update=0": {"downloadURL": "https://dw.uptodown.com/dwn/v8"},
     }
     return answers[path]
 
@@ -59,8 +69,28 @@ VERSIONS = _Response(
 
 
 def _without_variants() -> list[_Response]:
-    """Answer the version list, the cookie priming request and a release without variants."""
-    return [VERSIONS, _Response(), _Response(status_code=404)]
+    """Answer the version list and a download page without a variants button."""
+    return [VERSIONS, _Response()]
+
+
+VARIANTS = _Response(
+    payload={
+        "content": """
+            <section class="variants"><div class="content">
+                <p><img src="icon.svg"> armeabi-v7a </p>
+                <div class="variant">
+                    <img class="v-icon"><div class="v-file"><span>xapk</span></div><div class="v-screen">anydpi</div>
+                    <img class="v-report" data-file-id="300">
+                </div>
+                <p><img src="icon.svg"> arm64-v8a, x86_64 </p>
+                <div class="variant">
+                    <img class="v-icon"><div class="v-file"><span>apk</span></div><div class="v-screen">anydpi</div>
+                    <img class="v-report" data-file-id="400">
+                </div>
+            </div></section>
+        """,
+    },
+)
 
 
 class UptodownDownloaderTests(TestCase):
@@ -83,25 +113,35 @@ class UptodownDownloaderTests(TestCase):
         self.assertEqual(("EXAMPLE.xapk", "https://dw.uptodown.com/dwn/second"), (file_name, url))
         download.assert_called_once_with("https://dw.uptodown.com/dwn/second", "EXAMPLE.xapk")
 
-    def test_release_with_variants_downloads_best_variant(self: Self) -> None:
-        """A release listing several builds downloads the variant with the best arch and density."""
-        variants = _Response(
-            payload={
-                "content": """
-                    <section class="variants"><div class="content"><p>arm64-v8a</p></div></section>
-                    <div class="variant"><img data-file-id="300"><div class="v-screen">nodpi</div></div>
-                """,
-            },
-        )
-        downloader = self._downloader()
+    def test_release_with_variants_downloads_the_requested_abi(self: Self) -> None:
+        """Each heading covers its own files, and the page's button names the version the endpoint needs."""
+        page = _Response(text='<button class="button variants" data-version="77"></button>')
+        for abi, name, url in (
+            ("armeabi-v7a", "EXAMPLE.xapk", "https://dw.uptodown.com/dwn/v7"),
+            ("arm64-v8a", "EXAMPLE.apk", "https://dw.uptodown.com/dwn/v8"),
+        ):
+            downloader = self._downloader()
+            with (
+                self.subTest(abi=abi),
+                patch.object(UptoDown, "_api_get", side_effect=_api),
+                patch("src.downloader.uptodown.make_request", side_effect=[VERSIONS, page, VARIANTS]) as request,
+                patch.object(downloader, "_download_apk", side_effect=lambda _url, name, **_opts: name) as download,
+            ):
+                downloader.specific_version(_app([abi]), "1.0")
+
+                download.assert_called_once_with(url, name)
+                self.assertEqual(f"{SOURCE}/download/200", request.call_args_list[1].args[0])
+                self.assertTrue(request.call_args.args[0].endswith("/app/42/version/77/files"))
+
+    def test_release_without_the_requested_abi_lets_the_fallback_try_another(self: Self) -> None:
+        """A release with no file for the ABI raises the error the version fallback handles."""
+        page = _Response(text='<button class="button variants" data-version="77"></button>')
         with (
             patch.object(UptoDown, "_api_get", side_effect=_api),
-            patch("src.downloader.uptodown.make_request", side_effect=[VERSIONS, _Response(), variants]),
-            patch.object(downloader, "_download_apk", side_effect=lambda _url, name, **_opts: name) as download,
+            patch("src.downloader.uptodown.make_request", side_effect=[VERSIONS, page, VARIANTS]),
+            pytest.raises(VersionNotFoundError, match="requested ABIs x86"),
         ):
-            downloader.specific_version(_app(), "1.0")
-
-        download.assert_called_once_with("https://dw.uptodown.com/dwn/variant", "EXAMPLE.xapk")
+            self._downloader().specific_version(_app(["x86"]), "1.0")
 
     def test_latest_version_takes_newest_entry_and_resolves_it(self: Self) -> None:
         """The version list is newest first, and the chosen entry names the concrete version."""

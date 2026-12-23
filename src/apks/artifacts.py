@@ -47,6 +47,7 @@ class ApkDownloadKey:
     version_codes: frozenset[TargetVersionCode]
     split_inputs: frozenset[str]
     device_spec_id: str | None
+    target_abis: tuple[str, ...] | None = None
     direct: bool = False
     device_profile: str = ""
     device_properties: str = ""

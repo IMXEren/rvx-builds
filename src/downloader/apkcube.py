@@ -146,9 +146,12 @@ class ApkCube(Downloader):
         if len(codes) == 1:
             return next(iter(codes))
         builds = [b for b in self._builds(app) if b.get("versionName") == version]
-        build = next((b for b in builds if b.get("arch") == arch), builds[0] if builds else None)
+        build = next((b for b in builds if b.get("arch") == arch), None)
         if build is None:
-            msg = f"Unable to find {app.app_name} version {version} on APKCube"
+            eligible = {*app.archs_to_build, "noarch", UNIVERSAL_ARCH}
+            build = next((b for b in builds if b.get("arch") in eligible), None)
+        if build is None:
+            msg = f"Unable to find {app.app_name} version {version} for {', '.join(app.archs_to_build)} on APKCube"
             raise VersionNotFoundError(msg, url=app.download_source)
         return int(build["versionCode"])
 

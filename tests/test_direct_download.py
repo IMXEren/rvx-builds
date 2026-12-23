@@ -214,6 +214,7 @@ class DirectDownloadTests(TestCase):
                 download_dl="https://example.test/download?asset=123",
                 app_version="1.0",
                 effective_cli_argsf="reseam-cli",
+                target_abis=None,
             ),
         )
         with TemporaryDirectory() as directory:
@@ -243,6 +244,7 @@ class DirectDownloadTests(TestCase):
                 download_dl="https://example.test/download",
                 app_version="1.0",
                 effective_cli_argsf="revanced-cli",
+                target_abis=None,
             ),
         )
 
@@ -283,6 +285,7 @@ class DirectDownloadTests(TestCase):
                     app_name="demo",
                     app_version="latest",
                     effective_cli_argsf="reseam-cli",
+                    target_abis=None,
                     download_dl="https://example.test/demo.apk",
                 ),
             )
@@ -319,6 +322,7 @@ class DirectDownloadTests(TestCase):
                     app_name="demo",
                     app_version="latest",
                     effective_cli_argsf="reseam-cli",
+                    target_abis=None,
                     download_dl="https://example.test/demo.apk",
                 ),
             )
@@ -346,6 +350,7 @@ class DirectDownloadTests(TestCase):
                     app_name="demo",
                     app_version="latest",
                     effective_cli_argsf="reseam-cli",
+                    target_abis=None,
                     download_dl="https://example.test/demo.apk",
                 ),
             )
@@ -365,7 +370,7 @@ class DirectDownloadTests(TestCase):
             root = Path(directory)
             _write_zip(root / "demo.apks", ["base.apk"])
             downloader = Downloader(_config(root))
-            app = cast("APP", SimpleNamespace(app_name="demo", effective_cli_argsf="reseam-cli"))
+            app = cast("APP", SimpleNamespace(app_name="demo", target_abis=None, effective_cli_argsf="reseam-cli"))
 
             def source(target: APP, version: str) -> tuple[str, str]:
                 target.resolved_version = version
@@ -381,6 +386,39 @@ class DirectDownloadTests(TestCase):
             repack.assert_not_called()
             self.assertFalse((root / "prepared-apks").exists())
 
+    def test_input_abi_validation_and_repack_share_the_requested_target(self: Self) -> None:
+        """Read ABI from native entries, then preserve the requested split despite the device spec."""
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = _config(root)
+            config.repack_split_apks = True
+            config.existing_downloaded_apks = ["demo"]
+            config.device_spec.write_text('{"screenDensity":480,"supportedAbis":["armeabi-v7a"]}', encoding="utf-8")
+            app = cast(
+                "APP",
+                SimpleNamespace(app_name="demo", target_abis=["arm64-v8a"], effective_cli_argsf="reseam-cli"),
+            )
+            base = root / "base.apk"
+            _write_zip(base, ["AndroidManifest.xml"])
+            split = root / "demo.apks"
+            v7 = root / "split_config.armeabi_v7a.apk"
+            v8 = root / "split_config.arm64_v8a.apk"
+            _write_zip(v7, ["lib/armeabi-v7a/libsample.so"])
+            _write_zip(v8, ["lib/arm64-v8a/libsample.so"])
+            with ZipFile(split, "w") as bundle:
+                for part in (base, v7):
+                    bundle.write(part, part.name)
+            downloader = Downloader(config)
+            with pytest.raises(VersionNotFoundError, match=r"armeabi-v7a.*arm64-v8a"):
+                downloader.download("latest", app)
+            self.assertFalse((root / "prepared-apks").exists())
+
+            with ZipFile(split, "a") as bundle:
+                bundle.write(v8, v8.name)
+            prepared, _ = downloader.download("latest", app)
+            with ZipFile(root / prepared) as bundle:
+                self.assertEqual({base.name, v8.name}, set(bundle.namelist()))
+
     def test_repack_reuses_only_matching_input_bytes_and_filters(self) -> None:
         """A normalized device spec hits, but a new ABI or same-sized changed input misses."""
         with TemporaryDirectory() as directory:
@@ -393,7 +431,7 @@ class DirectDownloadTests(TestCase):
             with ZipFile(split, "a") as archive:
                 archive.comment = b"initial"
             config.device_spec.write_text('{"screenDensity":470,"supportedAbis":["arm64-v8a"]}', encoding="utf-8")
-            app = cast("APP", SimpleNamespace(app_name="demo", effective_cli_argsf="reseam-cli"))
+            app = cast("APP", SimpleNamespace(app_name="demo", target_abis=None, effective_cli_argsf="reseam-cli"))
             from src.apks.repack import repack_apks  # noqa: PLC0415
 
             with patch("src.downloader.download.repack_apks", wraps=repack_apks) as repack:
@@ -463,7 +501,7 @@ class DirectDownloadTests(TestCase):
             url = "https://example.test/demo.zip"
             for backend in ("revanced-cli", "morphe-cli", "reseam-cli"):
                 with self.subTest(backend=backend):
-                    app = cast("APP", SimpleNamespace(app_name="demo", effective_cli_argsf=backend))
+                    app = cast("APP", SimpleNamespace(app_name="demo", target_abis=None, effective_cli_argsf=backend))
                     with (
                         patch.object(downloader, "latest_version", return_value=(original.name, url)),
                         patch("src.downloader.download.get_apk_version", return_value="1.0"),
@@ -488,7 +526,7 @@ class DirectDownloadTests(TestCase):
             config.existing_downloaded_apks = ["demo"]
             original = config.temp_folder / "demo.apk"
             _write_zip(original, ["unexpected.txt"])
-            app = cast("APP", SimpleNamespace(app_name="demo", effective_cli_argsf="revanced-cli"))
+            app = cast("APP", SimpleNamespace(app_name="demo", target_abis=None, effective_cli_argsf="revanced-cli"))
             with patch("src.apks.merge.subprocess.run") as editor:
                 result = Downloader(config).download("latest", app)
             editor.assert_not_called()
@@ -502,7 +540,7 @@ class DirectDownloadTests(TestCase):
             config.existing_downloaded_apks = ["demo"]
             original = config.temp_folder / "demo.apks"
             _write_zip(original, ["base.apk"])
-            app = cast("APP", SimpleNamespace(app_name="demo", effective_cli_argsf="revanced-cli"))
+            app = cast("APP", SimpleNamespace(app_name="demo", target_abis=None, effective_cli_argsf="revanced-cli"))
             downloader = Downloader(config)
             with (
                 patch("src.apks.merge.subprocess.run", side_effect=_write_editor_output) as editor,
@@ -567,6 +605,7 @@ class DirectDownloadTests(TestCase):
                     app_version="latest",
                     resolved_version=None,
                     effective_cli_argsf="revanced-cli",
+                    target_abis=None,
                 ),
             )
             downloader = Downloader(config)
@@ -595,7 +634,7 @@ class DirectDownloadTests(TestCase):
             app = cast(
                 "APP",
                 # The downloader only needs the app name for logging and the effective profile for conversion policy.
-                SimpleNamespace(app_name="PIKO_TWITTER", effective_cli_argsf="morphe-cli"),
+                SimpleNamespace(app_name="PIKO_TWITTER", target_abis=None, effective_cli_argsf="morphe-cli"),
             )
             downloader = Downloader(config)
 
@@ -620,7 +659,7 @@ class DirectDownloadTests(TestCase):
             app = cast(
                 "APP",
                 # The non-Morphe profile keeps the historical merge behavior even if the source suffix is APKM.
-                SimpleNamespace(app_name="INSTAGRAM_REVANCED", effective_cli_argsf="revanced-cli"),
+                SimpleNamespace(app_name="INSTAGRAM_REVANCED", target_abis=None, effective_cli_argsf="revanced-cli"),
             )
             downloader = Downloader(config)
 

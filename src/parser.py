@@ -13,6 +13,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from src._bundle_selector import PatchBase, PatchScope, normalize_patch_name, parse_selector
+from src.apks.abi import read_apk_abis
 from src.apks.signing import sign_apk, signing_subprocess_env
 from src.cli_args import append_cli_argument, is_arg_enabled
 from src.exceptions import PatchingFailedError
@@ -526,6 +527,21 @@ class Parser(object):
             builder_signing=app.signing_key.inline,
         ) as target:
             self._patch_app(app, target)
+        if app.target_abis and output.is_file():
+            self._check_output_abis(output, app.target_abis)
+
+    @staticmethod
+    def _check_output_abis(output: Path, target_abis: list[str]) -> None:
+        """Remove an APK that cannot run on any requested ABI before it can be published."""
+        found = read_apk_abis(output)
+        if found is None:
+            output.unlink()
+            msg = f"Patched output {output.name} is not a valid APK archive"
+            raise PatchingFailedError(msg)
+        if found and found.isdisjoint(target_abis):
+            output.unlink()
+            msg = f"Patched APK {output.name} has ABIs {sorted(found)} but requires one of {target_abis}"
+            raise PatchingFailedError(msg)
 
     def _patch_app(self: Self, app: APP, output_file_path: Path) -> None:
         """Run the selected patch CLI."""

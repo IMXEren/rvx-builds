@@ -74,6 +74,15 @@ class ApkPure(Downloader):
         """Download a version's build, preferring the targeted version codes, then a plain APK."""
         archs = app.archs_to_build or ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"]
         builds = self._versions(app.package_name, archs)
+        if app.target_abis:
+            targets = set(app.target_abis)
+            builds = [
+                build
+                for build in builds
+                if not isinstance(native := build.get("native_code"), list)
+                or not native
+                or not targets.isdisjoint(native)
+            ]
         wanted = version if version is not None else (builds[0].get("version_name", "") if builds else "")
         builds = [b for b in builds if b.get("version_name") == wanted]
         codes = VersionSorter.target_codes(app.compatible_version_codes, wanted, archs)

@@ -21,9 +21,10 @@ from loguru import logger
 from tqdm import tqdm
 lazy from curl_cffi import Response, Session
 
+from src.apks.abi import read_apk_abis
 from src.apks.artifacts import CopySpec, MergeSpec, Preparation, PreparedApkKey, RepackSpec, cache_id, file_id
 from src.apks.merge import merge_split_apks
-from src.apks.repack import get_apk_version, get_filters, repack_apks
+from src.apks.repack import SplitFilters, get_apk_version, get_filters, repack_apks
 from src.apks.version_selector import LATEST_APK_VERSION, normalize_apk_version
 from src.exceptions import DownloadError, VersionNotFoundError
 from src.githosts import auth_headers
@@ -254,7 +255,7 @@ class Downloader(object):
             pass
         return None
 
-    def _repack_if_needed(self: Self, file_name: str, suffix: str) -> str:
+    def _repack_if_needed(self: Self, file_name: str, suffix: str, target_abis: list[str] | None = None) -> str:
         """Always repack split APK bundle extensions when a device spec is available.
 
         Keep the filtered archive separate from the original, with its detected split suffix.
@@ -271,6 +272,8 @@ class Downloader(object):
         if not file_path.exists():
             return file_name
         filters = get_filters(self.config.device_spec)
+        if target_abis:
+            filters = SplitFilters(frozenset(abi.replace("-", "_") for abi in target_abis), filters.dpis)
         return self._prepare_cached(file_name, RepackSpec(filters, suffix), f"{file_path.name}-repack{suffix}")
 
     def _prepare_cached(self: Self, file_name: str, operation: Preparation, output_name: str) -> str:
@@ -336,7 +339,7 @@ class Downloader(object):
             if detected and suffix in {"", ".apk", ".zip"}:
                 suffix = detected
 
-        file_name = self._repack_if_needed(file_name, suffix)
+        file_name = self._repack_if_needed(file_name, suffix, app.target_abis)
         if suffix in patcher_for(app.effective_cli_argsf).split_inputs:
             if Path(file_name).suffix.lower() == suffix:
                 return file_name
@@ -363,7 +366,7 @@ class Downloader(object):
         if self.config.dry_run:
             app.resolved_version = requested
             return file_name
-        self._resolve_version_from_download(file_name, app, requested)
+        self._validate_download(file_name, app, requested)
         return self._prepare_patch_input(file_name, app)
 
     @staticmethod
@@ -371,9 +374,15 @@ class Downloader(object):
         """Return whether a version is more specific than the latest-release selector."""
         return normalize_apk_version(version) not in (None, LATEST_APK_VERSION)
 
-    def _resolve_version_from_download(self: Self, file_name: str, app: APP, requested: str) -> None:
-        """Prefer the actual manifest and reject a confirmed mismatch before preparation."""
-        actual = get_apk_version(self.config.temp_folder / file_name)
+    def _validate_download(self: Self, file_name: str, app: APP, requested: str) -> None:
+        """Reject confirmed ABI or manifest version mismatches before preparation."""
+        path = self.config.temp_folder / file_name
+        if app.target_abis:
+            abis = read_apk_abis(path, include_splits=True)
+            if abis and abis.isdisjoint(app.target_abis):
+                msg = f"Downloaded {app.app_name} has ABIs {sorted(abis)} but requires one of {app.target_abis}"
+                raise VersionNotFoundError(msg)
+        actual = get_apk_version(path)
         if actual is not None:
             if self._has_concrete_version(requested) and actual != requested:
                 msg = f"Downloaded {app.app_name} version {actual}, but {requested} was requested."
@@ -404,7 +413,7 @@ class Downloader(object):
         else:
             file_name, app_dl = self.latest_version(app, **kwargs)
 
-        self._resolve_version_from_download(file_name, app, requested_version)
+        self._validate_download(file_name, app, requested_version)
         return self._prepare_patch_input(file_name, app, local=local), app_dl
 
     def direct_download(self: Self, dl: str, file_name: str) -> None:

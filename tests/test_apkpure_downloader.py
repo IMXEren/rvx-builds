@@ -37,6 +37,7 @@ def _app(codes: dict[str, Any] | None = None) -> APP:
             package_name="com.example.app",
             download_source="https://apkpure.net/-/com.example.app",
             archs_to_build=["arm64-v8a"],
+            target_abis=["arm64-v8a"],
             compatible_version_codes=codes or {},
             resolved_version=None,
         ),
@@ -46,11 +47,17 @@ def _app(codes: dict[str, Any] | None = None) -> APP:
 class ApkPureDownloaderTests(TestCase):
     """Verify build selection from APKPure's version list."""
 
-    def _download(self: Self, app: APP, version: str | None) -> tuple[str, Any]:
+    def _download(
+        self: Self,
+        app: APP,
+        version: str | None,
+        *,
+        builds: list[dict[str, Any]] | None = None,
+    ) -> tuple[str, Any]:
         """Run a download with the version list and the file download mocked."""
         downloader = ApkPure(cast("BuilderConfig", SimpleNamespace()))
         with (
-            patch.object(ApkPure, "_versions", return_value=BUILDS),
+            patch.object(ApkPure, "_versions", return_value=BUILDS if builds is None else builds),
             patch.object(downloader, "_download_apk", side_effect=lambda _url, name, **_opts: name) as download,
         ):
             file_name = (
@@ -66,6 +73,15 @@ class ApkPureDownloaderTests(TestCase):
         self.assertEqual("EXAMPLE.apk", file_name)
         download.assert_called_once_with("https://f/20/APK", "EXAMPLE.apk")
         self.assertEqual("2.0", app.resolved_version)
+
+    def test_incompatible_native_code_cannot_win_apk_preference(self: Self) -> None:
+        """The server's native_code field rules out a mismatched APK before ranking."""
+        builds = [
+            _build("2.0", 20, "APK") | {"native_code": ["armeabi-v7a"]},
+            _build("2.0", 21, "XAPK") | {"native_code": ["arm64-v8a"]},
+        ]
+        _, download = self._download(_app(), "2.0", builds=builds)
+        download.assert_called_once_with("https://f/21/XAPK", "EXAMPLE.xapk")
 
     def test_specific_version_prefers_targeted_version_code(self: Self) -> None:
         """A version code the patches target wins over the other builds of the version."""

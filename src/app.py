@@ -205,7 +205,6 @@ class APP(object):
         properties = (self.apkeep_device_file or "") if google_play else ""
         property_file = pathlib.Path(properties) if properties else None
         versions = candidates or (self.app_version or LATEST_APK_VERSION,)
-        # A mirror may resolve through a default ABI outside the requested build list.
         codes = frozenset(
             TargetVersionCode(version, abi, code)
             for version, by_abi in self.compatible_version_codes.items()
@@ -219,6 +218,7 @@ class APP(object):
             package=self.package_name,
             versions=versions,
             archs=tuple(self.archs_to_build),
+            target_abis=tuple(self.target_abis) if self.target_abis is not None else None,
             version_codes=codes,
             split_inputs=patcher_for(self.effective_cli_argsf).split_inputs,
             device_spec_id=file_id(spec) if spec is not None and spec.is_file() else None,

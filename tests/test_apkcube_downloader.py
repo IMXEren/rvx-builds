@@ -93,6 +93,16 @@ class ApkCubeDownloaderTests(TestCase):
 
         self.assertEqual(386214534, code)
 
+    def test_wrong_abi_build_does_not_fall_back_to_first_row(self: Self) -> None:
+        """An arm64-only listing cannot supply a pinned 32-bit request."""
+        rows = [{"versionName": "460.0.0.45.74", "versionCode": 386614099, "arch": "arm64-v8a"}]
+        downloader = self._downloader()
+        with (
+            patch.object(downloader, "_builds", return_value=rows),
+            self.assertRaisesRegex(VersionNotFoundError, "armeabi-v7a"),
+        ):
+            downloader._version_code(_app(["armeabi-v7a"]), "460.0.0.45.74", "armeabi-v7a")
+
     def test_every_arch_requests_the_universal_build(self: Self) -> None:
         """An app built for several archs asks APKCube for its universal build."""
         self.assertEqual("universal", ApkCube._arch(_app(["arm64-v8a", "armeabi-v7a"])))

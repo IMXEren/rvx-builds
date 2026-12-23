@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Self, cast
 from unittest import TestCase
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from environs import Env
 from loguru import logger
@@ -138,6 +139,31 @@ def _config(temp_folder: Path = Path("apks")) -> BuilderConfig:
 
 class BuilderFailureTests(TestCase):
     """Verify failed builder work is surfaced as a failed build."""
+
+    def test_patch_app_checks_native_libraries_before_publication(self: Self) -> None:
+        """Incompatible native output is removed, while matching and noarch APKs survive."""
+        app = _patch_app()
+        app.target_abis = ["arm64-v8a"]
+
+        def write_apk(_app: APP, target: Path) -> None:
+            with ZipFile(target, "w") as apk:
+                apk.writestr("classes.dex", b"dex")
+                if abi:
+                    apk.writestr(f"lib/{abi}/libexample.so", b"native")
+
+        with TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            parser = Parser(cast("Patches", object()), _config(root))
+            output = root / app.get_output_file_name()
+            for abi in ("armeabi-v7a", "arm64-v8a", None):
+                with self.subTest(abi=abi), patch.object(parser, "_patch_app", side_effect=write_apk):
+                    if abi == "armeabi-v7a":
+                        with self.assertRaisesRegex(PatchingFailedError, "armeabi-v7a.*arm64-v8a"):
+                            parser.patch_app(app)
+                        self.assertFalse(output.exists())
+                    else:
+                        parser.patch_app(app)
+                        self.assertTrue(output.is_file())
 
     def test_patch_app_raises_when_cli_exits_non_zero(self: Self) -> None:
         """CLI log output is not success; the exit code must be enforced."""

@@ -7,12 +7,13 @@ import json
 import re
 import secrets
 import time
+from dataclasses import dataclass
 from typing import Any, ClassVar, Self, cast
 
 import turbohtml
 from loguru import logger
 
-from src.apks.variant_sorter import VariantSorter
+from src.apks.variant_sorter import Arch, Density, VariantSorter
 from src.downloader.download import Downloader
 from src.downloader.sources import UPTODOWN_API_URL, UPTODOWN_SUFFIX
 from src.exceptions import NOT_FOUND_STATUS_CODE, UptoDownAPKDownloadError, VersionNotFoundError
@@ -31,6 +32,16 @@ CLIENT_HMAC_KEY = b"MDGMXUMdvHJBG/vjdFgmqX6LUdy7ecfwvYNd0gyfOCs="
 CLIENT_PLATFORM = "13"
 TOKEN_EXPIRY_MARGIN = 60
 MAX_VERSION_PAGES = 50
+
+
+@dataclass(frozen=True, slots=True)
+class UptodownVariant:
+    """One file of an Uptodown release."""
+
+    file_id: str
+    archs: tuple[Arch, ...]
+    density: Density | None
+    kind: str
 
 
 class UptoDown(Downloader):
@@ -106,29 +117,41 @@ class UptoDown(Downloader):
         return el.text.strip() if el is not None else ""
 
     @staticmethod
-    def _parse_variant_arch_text(doc: turbohtml.Document) -> list[Any]:
-        """Extract shared arch text from the variants section."""
-        arch_text = ""
-        section = doc.find("section", class_="variants")
-        content_div = section.find("div", class_="content") if section else None
-        if content_div:
-            p_tag = content_div.find("p")
-            if p_tag:
-                arch_text = "".join(p_tag.stripped_strings)
-        return list(VariantSorter.parse_archs(arch_text)) if arch_text else []
+    def _parse_variants(content: str) -> list[UptodownVariant]:
+        """Parse the variants list, where each architecture heading covers the files after it."""
+        container = turbohtml.parse(content).select_one("section.variants .content")
+        variants: list[UptodownVariant] = []
+        archs: list[Arch] = []
+        for node in container.select(":scope > p, :scope > div.variant") if container else []:
+            if node.tag == "p":
+                archs = VariantSorter.parse_archs(node.text)
+                continue
+            report = node.find("img", attrs={"data-file-id": True})
+            if report is None:
+                continue
+            variants.append(
+                UptodownVariant(
+                    file_id=report.attr("data-file-id", ""),
+                    archs=tuple(archs),
+                    density=VariantSorter.parse_density(UptoDown._text_or(node.find("div", class_="v-screen"))),
+                    kind=UptoDown._text_or(node.find("div", class_="v-file")).lower(),
+                ),
+            )
+        return variants
 
-    def _fetch_variants(self: Self, app: APP, app_id: str, version_id: str) -> list[dict[str, Any]]:
-        """Fetch variant info from the Uptodown variants endpoint.
-
-        Returns a list of dicts with keys: file_id, archs (list[Arch]), density (Density | None)
-        """
-        download_page = f"{app.download_source}/download"
-        api_url = f"{app.download_source.removesuffix('/android')}/app/{app_id}/version/{version_id}/files"
-
-        # Prime cookies by visiting the download page (variant API requires session state).
-        make_request(download_page, headers=request_header)
+    def _fetch_variants(self: Self, app: APP, app_id: str, release_id: str) -> list[UptodownVariant]:
+        """Return the files of a release, or an empty list when it has a single file."""
+        download_page = f"{app.download_source}/download/{release_id}"
+        page = make_request(download_page, headers=request_header)
+        if page.status_code == NOT_FOUND_STATUS_CODE:
+            return []
+        # The version list only names the default file. The page's variants button holds the ID the endpoint needs.
+        button = turbohtml.parse(page.text).select_one("button.variants[data-version]")
+        if button is None:
+            return []
+        version_id = button.attr("data-version", "")
         r = make_request(
-            api_url,
+            f"{app.download_source.removesuffix('/android')}/app/{app_id}/version/{version_id}/files",
             headers=request_header
             | {
                 "Accept": "application/json, text/plain, */*",
@@ -137,26 +160,20 @@ class UptoDown(Downloader):
         )
         if r.status_code == NOT_FOUND_STATUS_CODE:
             return []
-        content = r.json().get("content", "")
-        if not content:
-            return []
+        return self._parse_variants(r.json().get("content") or "")
 
-        doc = turbohtml.parse(content)
-        parsed_archs = self._parse_variant_arch_text(doc)
-        variants: list[dict[str, Any]] = []
-        for card in doc.find_all("div", class_="variant"):
-            img = card.find("img", attrs={"data-file-id": True})
-            if not img:
-                continue
-            density_text = self._text_or(card.find("div", class_="v-screen"))
-            variants.append(
-                {
-                    "file_id": img.attr("data-file-id", ""),
-                    "archs": list(parsed_archs),
-                    "density": VariantSorter.parse_density(density_text) if density_text else None,
-                },
-            )
-        return variants
+    @staticmethod
+    def _select_variant(app: APP, variants: list[UptodownVariant], default_id: str) -> UptodownVariant:
+        """Pick the best file for the requested ABIs, preferring Uptodown's default among equals."""
+        # A file without a readable heading stays eligible because its ABIs are checked after download.
+        eligible = [v for v in variants if not v.archs or VariantSorter.supports(v.archs, app.target_abis or ())]
+        if not eligible:
+            msg = f"No Uptodown file of {app.app_name} matches requested ABIs {', '.join(app.target_abis or ())}"
+            raise VersionNotFoundError(msg, url=app.download_source)
+        return max(
+            eligible,
+            key=lambda v: (VariantSorter.sorting_key(list(v.archs), v.density), v.file_id == default_id),
+        )
 
     def _find_release(self: Self, app: APP, app_id: str, version: str | None) -> dict[str, Any]:
         """Return the version list entry of a version, or the newest entry when no version is given."""
@@ -181,16 +198,18 @@ class UptoDown(Downloader):
             raise UptoDownAPKDownloadError(msg, url=app.download_source)
         release = self._find_release(app, app_id, version)
         file_id = str(release.get("fileID", ""))
-        version_id = str((release.get("versionURL") or {}).get("versionID") or file_id)
-        if variants := self._fetch_variants(app, app_id, version_id):
-            file_id = max(variants, key=lambda v: VariantSorter.sorting_key(v["archs"], v["density"]))["file_id"]
+        kind = str(release.get("kindFile", "")).lower()
+        release_id = str((release.get("versionURL") or {}).get("versionID") or file_id)
+        if variants := self._fetch_variants(app, app_id, release_id):
+            variant = self._select_variant(app, variants, file_id)
+            file_id, kind = variant.file_id, variant.kind or kind
         download = self._api_get(f"/apps/{app_id}/file/{file_id}/downloadUrl?update=0")
         download_url = cast("str", download.get("downloadURL", ""))
         if not download_url:
             msg = f"Uptodown returned no download URL for {app.app_name}"
             raise UptoDownAPKDownloadError(msg, url=app.download_source)
         # A split archive named `.apk` is detected later.
-        extension = "xapk" if str(release.get("kindFile", "")).lower() in {"xapk", "apks", "apkm"} else "apk"
+        extension = "xapk" if kind in {"xapk", "apks", "apkm"} else "apk"
         file_name = f"{app.app_name}.{extension}"
         file_name = self._download_apk(download_url, file_name)
         if version is None:
