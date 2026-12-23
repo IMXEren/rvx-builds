@@ -41,12 +41,6 @@ def _config(temp_folder: Path) -> BuilderConfig:
 class APKMirrorDownloaderTests(TestCase):
     """Verify APKMirror can fall back from HTTP scraping to CloakBrowser."""
 
-    def setUp(self: Self) -> None:
-        """Keep Morphe's resolver offline unless a test answers it."""
-        resolver = patch("src.downloader.apkmirror.resolve_download_page", return_value="")
-        self.resolver = resolver.start()
-        self.addCleanup(resolver.stop)
-
     def test_default_user_agent_uses_valid_khtml_token(self: Self) -> None:
         """A typo in the shared UA made requests look like an impossible browser."""
         user_agent = request_header["User-Agent"]
@@ -604,7 +598,7 @@ class APKMirrorDownloaderTests(TestCase):
 
     @staticmethod
     def _twitter_app() -> APP:
-        """Build the APP fields the resolver and latest-release paths read."""
+        """Build the APP fields the latest-release tests use."""
         return cast(
             "APP",
             SimpleNamespace(
@@ -615,29 +609,6 @@ class APKMirrorDownloaderTests(TestCase):
                 archs_to_build=["arm64-v8a"],
             ),
         )
-
-    def test_resolver_variant_page_resolves_to_its_release_page(self: Self) -> None:
-        """A resolver answer on a variant page of the requested version is used as the release page."""
-        self.resolver.return_value = (
-            "https://www.apkmirror.com/apk/x-corp/twitter/x-12-43-0-prod-01-release/"
-            "x-12-43-0-prod-01-3-android-apk-download/"
-        )
-
-        page = ApkMirror._resolver_release_page(self._twitter_app(), "12.43.0-prod.01")
-
-        self.assertEqual("https://www.apkmirror.com/apk/x-corp/twitter/x-12-43-0-prod-01-release/", page)
-        self.resolver.assert_called_once_with("com.twitter.android", "12.43.0-prod.01", "arm64-v8a", 312430001)
-
-    def test_resolver_answer_for_another_version_or_listing_is_ignored(self: Self) -> None:
-        """Only a release of the requested version inside the source listing is trusted."""
-        for answer in (
-            "https://www.apkmirror.com/apk/x-corp/twitter/x-12-45-1-prod-01-release/",
-            "https://www.apkmirror.com/apk/x-corp/twitter-tv/x-12-43-0-prod-01-release/",
-            "https://google.com/search?q=com.twitter.android",
-        ):
-            with self.subTest(answer=answer):
-                self.resolver.return_value = answer
-                self.assertEqual("", ApkMirror._resolver_release_page(self._twitter_app(), "12.43.0-prod.01"))
 
     def test_latest_version_uses_app_exists_release_in_source_listing(self: Self) -> None:
         """APKMirror's API names the latest stable release without scraping the listing."""

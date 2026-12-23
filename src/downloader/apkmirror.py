@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from typing import Any, Self, cast
-from urllib.parse import urlsplit
 lazy from collections.abc import Collection
 
 import turbohtml
@@ -11,7 +10,6 @@ from loguru import logger
 from src.apks.variant_sorter import Arch, Density, VariantSorter
 from src.apks.version_sorter import VersionSorter
 from src.downloader.download import Downloader
-from src.downloader.morphe_resolver import resolve_download_page
 from src.downloader.sources import APK_MIRROR_BASE_URL
 from src.exceptions import APKMirrorAPKDownloadError, ScrapingError, VersionNotFoundError
 from src.patchers import patcher_for
@@ -30,9 +28,6 @@ LISTING_PAGES = 3
 CATEGORY_SEGMENT = 2
 # `secondary` builds are alternate packages.
 UNSTABLE_RELEASE_MARKERS = ("alpha", "beta", "secondary")
-DEFAULT_RESOLVER_ABI = "arm64-v8a"
-# A variant page's parent is its release page.
-VARIANT_PAGE_MARKER = "-android-apk-download"
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,36 +267,6 @@ class ApkMirror(Downloader):
         return None
 
     @staticmethod
-    def _release_page_of(url: str) -> str:
-        """Return the APKMirror release page a resolver answer points into, or an empty string."""
-        parts = urlsplit(url)
-        if f"{parts.scheme}://{parts.hostname}" != APK_MIRROR_BASE_URL:
-            return ""
-        path = parts.path.rstrip("/")
-        if VARIANT_PAGE_MARKER in path:
-            path = path.rsplit("/", 1)[0]
-        return f"{APK_MIRROR_BASE_URL}{path}/" if path.endswith("-release") else ""
-
-    @staticmethod
-    def _resolver_release_page(app: APP, version: str) -> str:
-        """Ask Morphe's resolver for the release page of a version, which also covers renamed release slugs."""
-        if version == "latest":
-            return ""
-        abi = app.archs_to_build[0] if len(app.archs_to_build) == 1 else DEFAULT_RESOLVER_ABI
-        codes = VersionSorter.target_codes(app.compatible_version_codes, version, [abi])
-        code = next(iter(codes)) if len(codes) == 1 else None
-        # APKMirror lists `release-ripped` versions under the upstream `release` name.
-        page = resolve_download_page(app.package_name, version.replace("-ripped", ""), abi, code)
-        release_page = ApkMirror._release_page_of(page)
-        # Trust only a release of this version in the source's listing.
-        expected = ApkMirror._guess_release_url("", version)
-        listing = APK_MIRROR_BASE_URL + ApkMirror._listing_path(app.download_source)
-        if release_page.startswith(listing) and release_page.endswith(expected):
-            logger.debug(f"Morphe resolver found {app.app_name} {version}: {release_page}")
-            return release_page
-        return ""
-
-    @staticmethod
     def app_exists(package_name: str) -> dict[str, Any]:
         """Return APKMirror's latest stable release entry for a package, or an empty dict when it has none."""
         try:
@@ -390,8 +355,7 @@ class ApkMirror(Downloader):
         :return: Version of downloaded apk
         """
         if not main_page:
-            # Release slugs can differ from the source slug, so resolve before guessing.
-            main_page = self._resolver_release_page(app, version) or self._find_specific_version_page(app, version)
+            main_page = self._find_specific_version_page(app, version)
         # Only codes for the built archs count, so a missing arm64 build cannot fall through to another arch's build.
         target_codes = VersionSorter.target_codes(app.compatible_version_codes, version, app.archs_to_build)
         download_page = self.get_download_page(main_page, target_codes)
