@@ -5,7 +5,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Self
+from typing import TYPE_CHECKING, Self
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 
 class Arch(StrEnum):
@@ -100,6 +103,11 @@ class VariantSorter:
                     archs.append(Arch(val))
                     break
         return archs
+
+    @staticmethod
+    def supports(archs: Collection[Arch], target_abis: Collection[str]) -> bool:
+        """Return whether a variant runs on any target ABI. No targets accepts every variant."""
+        return not target_abis or not {*target_abis, Arch.NOARCH, Arch.UNIVERSAL}.isdisjoint(archs)
 
     @staticmethod
     def parse_density(source: str) -> Density | None:

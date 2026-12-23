@@ -189,6 +189,7 @@ class APKMirrorDownloaderTests(TestCase):
                 effective_cli_argsf="morphe-cli",
                 compatible_version_codes={"11.95.1-release-ripped.0": {"arm64-v8a": {311950100}, "x86": {311950101}}},
                 archs_to_build=["arm64-v8a"],
+                target_abis=["arm64-v8a"],
             ),
         )
 
@@ -226,6 +227,7 @@ class APKMirrorDownloaderTests(TestCase):
         get_page.assert_called_once_with(
             "https://www.apkmirror.com/apk/x-corp/twitter/x-11-95-1-release-0-release/",
             {311950100},
+            target_abis=["arm64-v8a"],
         )
         self.assertEqual("TWITTER_PIKO.apkm", file_name)
         self.assertEqual("https://example.test/download.php?id=1", download_url)
@@ -331,6 +333,59 @@ class APKMirrorDownloaderTests(TestCase):
         self.assertEqual(f"{APK_MIRROR_BASE_URL}/download/short-code/", short_code)
         self.assertEqual(best, unmatched)
 
+    def test_specific_version_filters_abis_before_version_code_and_apk_preference(self: Self) -> None:
+        """A 32-bit APK cannot win an arm64 build even if its code is preferred."""
+        release = f"{APK_MIRROR_BASE_URL}/apk/google-inc/youtube-music/youtube-music-9-35-54-release/"
+        listing = """
+            <div class="tab-pane noPadding">
+                <div class="table-row headerFont">
+                    <span class="apkm-badge">APK</span>
+                    <a class="accent_color" href="/v7/">Download</a>
+                    <span class="colorLightBlack">93554230</span> armeabi-v7a nodpi
+                </div>
+                <div class="table-row headerFont">
+                    <span class="apkm-badge">BUNDLE</span>
+                    <a class="accent_color" href="/v8/">Download</a>
+                    <span class="colorLightBlack">93554240</span> arm64-v8a, x86_64 480dpi
+                </div>
+            </div>
+        """
+        app = cast(
+            "APP",
+            SimpleNamespace(
+                archs_to_build=["arm64-v8a"],
+                target_abis=["arm64-v8a"],
+                compatible_version_codes={"9.35.54": {"arm64-v8a": {93554230}}},
+            ),
+        )
+        with TemporaryDirectory() as tmp_dir:
+            downloader = ApkMirror(_config(Path(tmp_dir)))
+            with (
+                patch.object(downloader, "_extract_source", return_value=listing),
+                patch.object(downloader, "extract_download_link_for_app") as extract,
+            ):
+                downloader.specific_version(app, "9.35.54", release)
+                extract.assert_called_once_with(f"{APK_MIRROR_BASE_URL}/v8/", app)
+                with self.assertRaisesRegex(VersionNotFoundError, "requested ABIs x86"):
+                    downloader.get_download_page(release, target_abis=["x86"])
+
+    def test_get_download_page_keeps_explicitly_abi_independent_variants(self: Self) -> None:
+        """Noarch and universal listings are eligible even with an explicit ABI target."""
+        with TemporaryDirectory() as tmp_dir:
+            downloader = ApkMirror(_config(Path(tmp_dir)))
+            for arch in ("noarch", "universal"):
+                listing = f"""
+                    <div class="tab-pane noPadding">
+                        <div class="table-row headerFont">
+                            <span class="apkm-badge">APK</span>
+                            <a class="accent_color" href="/neutral/">Download</a> {arch}
+                        </div>
+                    </div>
+                """
+                with self.subTest(arch=arch), patch.object(downloader, "_extract_source", return_value=listing):
+                    result = downloader.get_download_page(APK_MIRROR_BASE_URL, target_abis=["x86"])
+                    self.assertEqual(f"{APK_MIRROR_BASE_URL}/neutral/", result)
+
     def test_get_download_page_handles_reversed_multi_class_ordering(self: Self) -> None:
         """CSS conjunction selector matches multi-class elements regardless of token order.
 
@@ -418,6 +473,7 @@ class APKMirrorDownloaderTests(TestCase):
                 effective_cli_argsf="revanced-cli",
                 compatible_version_codes={},
                 archs_to_build=["arm64-v8a"],
+                target_abis=["arm64-v8a"],
             ),
         )
 
@@ -461,6 +517,7 @@ class APKMirrorDownloaderTests(TestCase):
                 effective_cli_argsf="revanced-cli",
                 compatible_version_codes={},
                 archs_to_build=["arm64-v8a"],
+                target_abis=["arm64-v8a"],
             ),
         )
 
@@ -607,6 +664,7 @@ class APKMirrorDownloaderTests(TestCase):
                 download_source="https://www.apkmirror.com/apk/x-corp/twitter/x",
                 compatible_version_codes={"12.43.0-prod.01": {"arm64-v8a": {312430001}}},
                 archs_to_build=["arm64-v8a"],
+                target_abis=["arm64-v8a"],
             ),
         )
 
