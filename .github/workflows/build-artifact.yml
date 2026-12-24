@@ -97,10 +97,19 @@ jobs:
         with:
           detached: true
 
+      # Temporary: only used while Prowl is built from source.
+      - name: Fetch Windows fonts for Prowl
+        if: ${{ !inputs.DEBUG_ENABLED }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/prowl-fonts"
+          curl -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/prowl-fonts/fonts.zip" https://files.catbox.moe/t00dta.zip ||
+            { rm -f "$RUNNER_TEMP/prowl-fonts/fonts.zip"; echo "::warning::Could not fetch the Windows fonts for Prowl"; }
+
       - name: Build Revanced APKs
         if: ${{ true && !inputs.DEBUG_ENABLED }}
         env:
           PROWL_GHCR_TOKEN: ${{ secrets.SECRET_GITHUB_PAT }}
+          PROWL_FONTS_CONTEXT: ${{ runner.temp }}/prowl-fonts
         run: |
           if [[ "${{ inputs.CI_TEST }}" =~ ^(true|True|1)$ ]]; then
               echo "In CI Testing. Using local compose file."
