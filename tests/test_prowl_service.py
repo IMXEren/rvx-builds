@@ -2,6 +2,8 @@
 
 # ruff: noqa: PT009
 
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Self, cast
 from unittest import TestCase
 from unittest.mock import patch
@@ -289,6 +291,32 @@ class ProwlFetchTests(TestCase):
         """A malformed ``PROWL_URL`` disables the fallback instead of crashing."""
         with patch.dict("os.environ", {"PROWL_URL": "not-a-url"}):
             self.assertIsNone(fetch_via_prowl(_URL, timeout=30))
+
+
+class ProwlFetchQueueTests(TestCase):
+    """Concurrent builds take turns, so a waiting fetch does not spend its read timeout."""
+
+    def test_only_one_fetch_is_sent_at_a_time(self) -> None:
+        """Four parallel callers never overlap at the service."""
+        active: list[int] = []
+        peak = 0
+
+        def post(*_args: Any, **_kwargs: Any) -> _StubHttpResponse:
+            nonlocal peak
+            active.append(1)
+            peak = max(peak, len(active))
+            time.sleep(0.02)
+            active.pop()
+            return _StubHttpResponse(_ok_envelope())
+
+        with (
+            patch("src.prowl.client.requests.post", side_effect=post) as sent,
+            ThreadPoolExecutor(4) as executor,
+        ):
+            responses = list(executor.map(lambda _: fetch_via_prowl(_URL, timeout=30), range(4)))
+        self.assertEqual(peak, 1)
+        self.assertEqual(sent.call_count, 4)
+        self.assertNotIn(None, responses)
 
 
 class MakeRequestProwlIntegrationTests(TestCase):

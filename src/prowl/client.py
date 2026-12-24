@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from http.cookiejar import CookieJar
 from typing import Any, Final, Self
 from urllib.parse import urlsplit
@@ -45,6 +46,10 @@ PROWL_ERROR_MESSAGE_LIMIT: Final[int] = 200
 
 HTTP_STATUS_MIN: Final[int] = 100
 HTTP_STATUS_MAX: Final[int] = 599
+
+# Prowl loads one anonymous page at a time. Waiting here keeps queued fetches from
+# spending their read timeout before the service starts on them.
+_FETCH_LOCK: Final = threading.Lock()
 
 _ALLOWED_SCHEMES: Final[frozenset[str]] = frozenset({"http", "https"})
 
@@ -285,14 +290,15 @@ def fetch_via_prowl(
     payload = build_fetch_payload(url, timeout_seconds=timeout)
     read_timeout = (payload["maxTimeout"] / 1000) + PROWL_CONNECT_TIMEOUT
     logger.info(f"Prowl browser fallback for url -> {url}: Fetching with browser service...")
-    logger.info("Waiting for Prowl to load the requested page...")
     try:
-        response = requests.post(
-            endpoint,
-            json=payload,
-            timeout=(PROWL_CONNECT_TIMEOUT, read_timeout),
-            headers={"Content-Type": "application/json"},
-        )
+        with _FETCH_LOCK:
+            logger.info("Waiting for Prowl to load the requested page...")
+            response = requests.post(
+                endpoint,
+                json=payload,
+                timeout=(PROWL_CONNECT_TIMEOUT, read_timeout),
+                headers={"Content-Type": "application/json"},
+            )
     except requests.RequestException as error:
         logger.warning(f"Prowl is unreachable: {type(error).__name__}")
         return None
