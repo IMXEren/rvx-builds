@@ -97,10 +97,20 @@ jobs:
         with:
           detached: true
 
+      # Cloudflare tends to reject Prowl's browser without them.
+      - name: Fetch extra fonts for Prowl
+        if: ${{ !inputs.DEBUG_ENABLED }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/prowl-fonts"
+          { curl -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/fonts.zip" https://files.catbox.moe/t00dta.zip &&
+            unzip -q "$RUNNER_TEMP/fonts.zip" -d "$RUNNER_TEMP/prowl-fonts"; } ||
+            echo "::warning::Could not fetch the extra fonts for Prowl"
+
       - name: Build Revanced APKs
         if: ${{ true && !inputs.DEBUG_ENABLED }}
         env:
           PROWL_GHCR_TOKEN: ${{ secrets.SECRET_GITHUB_PAT }}
+          PROWL_FONTS_DIR: ${{ runner.temp }}/prowl-fonts
         run: |
           if [[ "${{ inputs.CI_TEST }}" =~ ^(true|True|1)$ ]]; then
               echo "In CI Testing. Using local compose file."

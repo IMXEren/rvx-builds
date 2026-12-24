@@ -28,9 +28,6 @@ fi
 if [[ ! -v PROWL_BUILD_CONTEXT ]] && dotenv_value="$(read_dotenv PROWL_BUILD_CONTEXT)"; then
   PROWL_BUILD_CONTEXT="$dotenv_value"
 fi
-if [[ ! -v PROWL_FONTS_CONTEXT ]] && dotenv_value="$(read_dotenv PROWL_FONTS_CONTEXT)"; then
-  PROWL_FONTS_CONTEXT="$dotenv_value"
-fi
 if [[ ! -v PROWL_GHCR_TOKEN ]]; then
   if dotenv_value="$(read_dotenv PROWL_GHCR_TOKEN)"; then
     PROWL_GHCR_TOKEN="$dotenv_value"
@@ -55,7 +52,6 @@ fi
 
 source_image="${PROWL_IMAGE:-ghcr.io/imxeren/prowl:$image_tag}"
 build_context="${PROWL_BUILD_CONTEXT:-https://github.com/IMXEren/prowl.git#$prowl_ref}"
-fonts_context="${PROWL_FONTS_CONTEXT:-}"
 target_image="prowl:local"
 
 if [[ -n "${PROWL_GHCR_TOKEN:-}" ]]; then
@@ -73,18 +69,4 @@ fi
 echo "Unable to pull $source_image; building $target_image from $build_context." >&2
 cd "$repo_root"
 
-build_args=(--progress plain --tag "$target_image")
-if [[ -n "$fonts_context" ]]; then
-  if [[ ! -d "$fonts_context" ]]; then
-    echo "PROWL_FONTS_CONTEXT is not a directory: $fonts_context" >&2
-    exit 1
-  fi
-  if [[ -f "$fonts_context/fonts.zip" ]]; then
-    build_args+=(--build-context "windows_fonts=$fonts_context")
-    echo "Installing the extra Windows font set from $fonts_context." >&2
-  else
-    echo "No fonts.zip in $fonts_context; building without the extra Windows font set." >&2
-  fi
-fi
-
-docker build "${build_args[@]}" "$build_context"
+docker build --progress plain --tag "$target_image" "$build_context"

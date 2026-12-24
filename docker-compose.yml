@@ -38,6 +38,8 @@ services:
     volumes:
       - prowl-state:/state
       - prowl-extensions:/extensions
+      # Unzipped extra fonts, or an empty volume when unset.
+      - ${PROWL_FONTS_DIR:-prowl-fonts}:/usr/share/fonts/extra:ro
     # Chromium needs a large /dev/shm; Docker's 64MB default starves it.
     shm_size: "2gb"
     healthcheck:
@@ -85,6 +87,7 @@ services:
 volumes:
   prowl-state:
   prowl-extensions:
+  prowl-fonts:
 
 # Created by run.sh.
 secrets:

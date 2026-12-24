@@ -29,7 +29,7 @@ If you don't define anything in `.env` file or `ENVS` in GitHub Secrets, these c
 | [PROWL_URL](#prowl-browser-service)                       |             Prowl browser-service endpoint             | http://prowl:8191                                                                                        |
 | [PROWL_IMAGE](#prowl-browser-service)                     |              Private Prowl image to pull               | `.prowl-version` without leading `v`                                                                     |
 | [PROWL_BUILD_CONTEXT](#prowl-browser-service)             |                 Prowl source fallback                  | the pinned ref in `.prowl-version`                                                                       |
-| [PROWL_FONTS_CONTEXT](#prowl-browser-service)             |            Directory containing `fonts.zip`            | None                                                                                                     |
+| [PROWL_FONTS_DIR](#prowl-browser-service)                 |           Directory of unzipped extra fonts            | None                                                                                                     |
 | [APKEEP_DEVICE_NAME\*](#apkeep-device-configuration)      |    Device profile for APKEEP Google Play downloads     | None                                                                                                     |
 | [APKEEP_DEVICE_FILE\*](#apkeep-device-configuration)      |        Custom device properties file for APKEEP        | None                                                                                                     |
 | DRY_RUN                                                   |                      Do a dry run                      | False                                                                                                    |
@@ -652,10 +652,10 @@ secrets` in the format -
     # PROWL_BUILD_CONTEXT=../prowl
     ```
 
-    Set `PROWL_FONTS_CONTEXT` to a directory containing `fonts.zip` to install the extra Windows font set into that fallback build:
+    Set `PROWL_FONTS_DIR` to a directory of unzipped extra fonts to mount them into Prowl. A relative path must start with `./`:
 
     ```ini
-    PROWL_FONTS_CONTEXT=./resources
+    PROWL_FONTS_DIR=./resources/fonts
     ```
 
     Run `./run.sh`; the resulting `prowl:local` image stays local and is never published by rvx-builds.
