@@ -70,6 +70,7 @@ request_header.update(_headers)
 session.headers.update(_headers)
 
 updates_file = "updates.json"
+update_fetch_attempts = 3
 updates_file_url = "https://raw.githubusercontent.com/{github_repository}/{branch_name}/{updates_file}"
 changelogs: dict[tuple[str, str], SourceMetadata] = {}
 time_zone = "Asia/Kolkata"
@@ -364,18 +365,32 @@ def datetime_to_ms_epoch(dt: datetime) -> int:
     return round(microseconds / float(1000))
 
 
+def fetch_updates(url: str) -> dict[str, Any]:
+    """Fetch release metadata, retrying transient HTTP failures."""
+    for attempt in range(update_fetch_attempts):
+        try:
+            with urllib.request.urlopen(url, timeout=15) as source:
+                return json.load(source)  # type: ignore[no-any-return]
+        except urllib.error.HTTPError as error:
+            if error.code not in {502, 503, 504} or attempt == update_fetch_attempts - 1:
+                raise
+            time.sleep(attempt + 1)
+    msg = "Update fetch exhausted without a response"
+    raise RuntimeError(msg)
+
+
 def load_older_updates(env: Env) -> dict[str, Any]:
-    """Load older updated from updates.json."""
+    """Load previous updates without replacing them on a failed fetch."""
+    update_file_url = updates_file_url.format(
+        github_repository=env.str("GITHUB_REPOSITORY"),
+        branch_name=branch_name,
+        updates_file=updates_file,
+    )
     try:
-        update_file_url = updates_file_url.format(
-            github_repository=env.str("GITHUB_REPOSITORY"),
-            branch_name=branch_name,
-            updates_file=updates_file,
-        )
-        with urllib.request.urlopen(update_file_url) as url:
-            return json.load(url)  # type: ignore[no-any-return]
-    except Exception as e:  # noqa: BLE001
-        logger.error(f"Failed to retrieve update file: {e}")
+        return fetch_updates(update_file_url)
+    except urllib.error.HTTPError as error:
+        if error.code != HTTPStatus.NOT_FOUND:
+            raise
         return {}
 
 

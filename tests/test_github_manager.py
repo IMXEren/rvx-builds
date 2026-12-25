@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 lazy from environs import Env
 
 from src.manager.github import GitHubManager
+from src.utils import load_older_updates
 lazy from src.app import APP
 
 
@@ -24,7 +25,7 @@ class GitHubManagerTests(TestCase):
         manager = GitHubManager(cast("Env", SimpleNamespace(str=lambda *_: "example/repo", bool=lambda *_: False)))
         app = cast("APP", SimpleNamespace(app_name="demo"))
         data = b'{"demo":{"patches_versions":["1"],"app_dump":{"patches_dl_list":["bundle"]}}}'
-        with patch("src.manager.github.urllib.request.urlopen", return_value=io.BytesIO(data)) as fetch:
+        with patch("src.utils.urllib.request.urlopen", return_value=io.BytesIO(data)) as fetch:
             self.assertEqual(manager.get_last_version(app, "patches_versions"), ["1"])
             self.assertEqual(manager.get_last_version_source(app, "patches_dl_list"), ["bundle"])
             self.assertEqual(manager.get_last_version(app, "missing"), "0")
@@ -37,8 +38,8 @@ class GitHubManagerTests(TestCase):
         app = cast("APP", SimpleNamespace(app_name="demo"))
         error = HTTPError(manager.update_file_url, 503, "Backend.max_conn reached", Message(), None)
         with (
-            patch("src.manager.github.urllib.request.urlopen", side_effect=[error, io.BytesIO(b"{}")]) as fetch,
-            patch("src.manager.github.time.sleep") as sleep,
+            patch("src.utils.urllib.request.urlopen", side_effect=[error, io.BytesIO(b"{}")]) as fetch,
+            patch("src.utils.time.sleep") as sleep,
         ):
             self.assertEqual(manager.get_last_version(app, "missing"), "0")
         self.assertEqual(fetch.call_count, 2)
@@ -47,8 +48,34 @@ class GitHubManagerTests(TestCase):
         manager = GitHubManager(env)
         error = HTTPError(manager.update_file_url, 404, "", Message(), None)
         with (
-            patch("src.manager.github.urllib.request.urlopen", side_effect=error) as fetch,
+            patch("src.utils.urllib.request.urlopen", side_effect=error) as fetch,
             self.assertRaises(HTTPError),
         ):
             manager.get_last_version(app, "missing")
         fetch.assert_called_once()
+
+    def test_builder_metadata_fetch_retries_and_refuses_transient_failure(self) -> None:
+        """A 503 must never be treated as an empty history by the APK builder."""
+        env = cast("Env", SimpleNamespace(str=lambda *_: "example/repo"))
+        error = HTTPError("https://example.test/updates.json", 503, "Backend.max_conn reached", Message(), None)
+        with (
+            patch(
+                "src.utils.urllib.request.urlopen",
+                side_effect=[error, io.BytesIO(b'{"demo":{"old":true}}')],
+            ) as fetch,
+            patch("src.utils.time.sleep"),
+        ):
+            self.assertEqual(load_older_updates(env), {"demo": {"old": True}})
+        self.assertEqual(fetch.call_count, 2)
+
+        with (
+            patch("src.utils.urllib.request.urlopen", side_effect=error) as fetch,
+            patch("src.utils.time.sleep"),
+            self.assertRaises(HTTPError),
+        ):
+            load_older_updates(env)
+        self.assertEqual(fetch.call_count, 3)
+
+        missing = HTTPError("https://example.test/updates.json", 404, "Not Found", Message(), None)
+        with patch("src.utils.urllib.request.urlopen", side_effect=missing):
+            self.assertEqual(load_older_updates(env), {})

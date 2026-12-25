@@ -1,19 +1,14 @@
 """Github Manager."""
 
 import json
-import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any, Self, cast
 
 lazy from environs import Env
 
 from src.manager.release_manager import ReleaseManager
-from src.utils import app_dump_key, branch_name, updates_file, updates_file_url
+from src.utils import app_dump_key, branch_name, fetch_updates, updates_file, updates_file_url
 lazy from src.app import APP
-
-UPDATE_FETCH_ATTEMPTS = 3
 
 
 class GitHubManager(ReleaseManager):
@@ -34,15 +29,7 @@ class GitHubManager(ReleaseManager):
                 with Path(updates_file).open() as source:
                     self._updates = json.load(source)
             else:
-                for attempt in range(UPDATE_FETCH_ATTEMPTS):
-                    try:
-                        with urllib.request.urlopen(self.update_file_url, timeout=15) as source:
-                            self._updates = json.load(source)
-                        break
-                    except urllib.error.HTTPError as error:
-                        if error.code not in {502, 503, 504} or attempt == UPDATE_FETCH_ATTEMPTS - 1:
-                            raise
-                        time.sleep(attempt + 1)
+                self._updates = fetch_updates(self.update_file_url)
         return cast("dict[str, Any]", self._updates)
 
     def get_last_version(self: Self, app: APP, resource_name: str) -> str | list[str]:
