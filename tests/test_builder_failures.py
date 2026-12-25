@@ -309,7 +309,7 @@ class BuilderFailureTests(TestCase):
         generate_obtainium.assert_called_once()
 
     def test_main_fails_when_no_app_builds(self: Self) -> None:
-        """A run with zero successful apps must fail because it produced no usable release output."""
+        """Old update records must not turn a failed preferred-app build green."""
         env = SimpleNamespace(read_env=lambda: None)
         config = SimpleNamespace(
             apps=["youtube", "reddit"],
@@ -325,7 +325,7 @@ class BuilderFailureTests(TestCase):
             patch("main.Downloader.extra_downloads"),
             patch("main.check_java"),
             patch("main.delete_old_changelog"),
-            patch("main.load_older_updates", return_value={}),
+            patch("main.load_older_updates", return_value={"youtube": {"old": True}, "reddit": {"old": True}}),
             patch("main.process_single_app", side_effect=PatchingFailedError("patch failed")),
             patch("main.write_changelog_to_file"),
             patch("main.generate_obtainium_export"),
@@ -384,6 +384,7 @@ class ParallelProcessingTests(TestCase):
                 builder_main._build_caches(),
                 updates,
                 [],
+                set(),
             )
 
         self.assertEqual(executor.shutdown_calls, [(True, False)])
@@ -404,6 +405,7 @@ class ParallelProcessingTests(TestCase):
                 builder_main._build_caches(),
                 updates,
                 [],
+                set(),
             )
 
         self.assertEqual(set(updates), {"youtube"})

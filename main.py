@@ -120,12 +120,14 @@ def _process_apps_sequentially(
     caches: AppCaches,
     updates_info: dict[str, Any],
     failed_apps: list[str],
+    successful_apps: set[str],
 ) -> None:
     """Process apps one-by-one for single-app and CI-test runs."""
     for app_name in config.apps:
         try:
             app_updates = process_single_app(app_name, config, caches, updates_info.get(app_name))
             updates_info.update(app_updates)
+            successful_apps.add(app_name)
         except Exception as e:  # noqa: BLE001
             _record_failed_app(app_name, e, failed_apps)
 
@@ -135,6 +137,7 @@ def _process_apps_in_parallel(
     caches: AppCaches,
     updates_info: dict[str, Any],
     failed_apps: list[str],
+    successful_apps: set[str],
 ) -> None:
     """Process apps with worker concurrency while preserving aggregate failure reporting."""
     # Worker count is capped by app count and operator config so a large env file does not overload the runner.
@@ -154,6 +157,7 @@ def _process_apps_in_parallel(
             try:
                 app_updates = future.result()
                 updates_info.update(app_updates)
+                successful_apps.add(app_name)
                 logger.info(f"Progress: {completed_count}/{total_apps} apps completed ({app_name})")
             except OperationCancelledError:
                 logger.info(f"Progress: {completed_count}/{total_apps} apps completed ({app_name} - CANCELLED)")
@@ -162,18 +166,15 @@ def _process_apps_in_parallel(
                 _record_failed_app(app_name, e, failed_apps)
 
 
-def _raise_if_no_apps_succeeded(failed_apps: list[str], updates_info: dict[str, Any]) -> None:
-    """Fail only when the builder produced no patched app metadata at all."""
-    if not failed_apps:
+def _raise_if_no_apps_succeeded(failed_apps: list[str], successful_apps: set[str]) -> None:
+    """Fail if no requested app completed in this run."""
+    if successful_apps:
+        if failed_apps:
+            msg = f"Failed to build {len(failed_apps)} app(s): {', '.join(sorted(failed_apps))}"
+            logger.warning(f"{msg}. Continuing because {len(successful_apps)} app(s) completed successfully.")
         return
 
     msg = f"Failed to build {len(failed_apps)} app(s): {', '.join(sorted(failed_apps))}"
-    if updates_info:
-        # Partial builds are still useful release inputs; patch-specific app failures should stay visible as warnings.
-        logger.warning(f"{msg}. Continuing because {len(updates_info)} app(s) completed successfully.")
-        return
-
-    # No successful app means the build produced nothing usable, so callers should receive a failed process.
     raise PatchingFailedError(msg)
 
 
@@ -184,6 +185,7 @@ def main() -> None:
     config = BuilderConfig(env)
     updates_info = {}
     failed_apps: list[str] = []
+    successful_apps: set[str] = set()
     Downloader.extra_downloads(config)
     if not config.dry_run:
         check_java()
@@ -200,19 +202,18 @@ def main() -> None:
 
     try:
         if len(config.apps) == 1 or config.ci_test:
-            _process_apps_sequentially(config, caches, updates_info, failed_apps)
+            _process_apps_sequentially(config, caches, updates_info, failed_apps, successful_apps)
         else:
-            _process_apps_in_parallel(config, caches, updates_info, failed_apps)
+            _process_apps_in_parallel(config, caches, updates_info, failed_apps, successful_apps)
     finally:
         # Always write partial metadata for successful apps before surfacing the aggregate failure.
         write_changelog_to_file(updates_info)
         # Only generate export for apps that were successfully processed, not stale entries from past builds.
-        successful_apps = set(config.apps) - set(failed_apps)
         export_info = {k: v for k, v in updates_info.items() if k in successful_apps}
         generate_obtainium_export(export_info, config)
         write_per_app_changelogs(export_info)
 
-    _raise_if_no_apps_succeeded(failed_apps, updates_info)
+    _raise_if_no_apps_succeeded(failed_apps, successful_apps)
 
 
 if __name__ == "__main__":
