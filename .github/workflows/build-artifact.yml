@@ -181,67 +181,79 @@ jobs:
             exit 0
           fi
 
-          RELEASE_COUNT=0
+          release_results="$(mktemp -d)"
+          trap 'rm -rf "$release_results"' EXIT
+
+          release_app() {
+            local apk="$1" app_name="$2" app_label
+            app_label="$(jq -r '.apps[0].name // empty' "obtainium_sources/json/${app_name}.json" 2>/dev/null || echo "$app_name")"
+            echo "[$app_name] Releasing $(basename "$apk")"
+
+            # Delete existing release + tag (force-update pattern)
+            gh release delete "$app_name" --repo "$TARGET_REPO" --yes --cleanup-tag 2>/dev/null || true
+
+            # Workaround for https://github.com/cli/cli/issues/8458
+            echo "[$app_name] Waiting for tag deletion to propagate..."
+            for attempt in {1..20}; do
+              if ! gh api "repos/$TARGET_REPO/git/ref/tags/$app_name" >/dev/null 2>&1; then
+                break
+              fi
+              if (( attempt == 20 )); then
+                echo "::error title=Tag deletion timed out::$app_name still exists in $TARGET_REPO"
+                return 1
+              fi
+              echo "[$app_name] Tag still exists; retrying in 3 seconds..."
+              sleep 3
+            done
+
+            if gh release create "$app_name" \
+                "$apk" "obtainium_sources/changelogs/${app_name}.md" "obtainium_sources/json/${app_name}.json" \
+                --repo "$TARGET_REPO" \
+                --title "$app_label" \
+                --notes-file "obtainium_sources/changelogs/${app_name}.md" \
+                --latest 2>&1; then
+              echo "[$app_name] Released"
+              touch "$release_results/$app_name"
+            else
+              echo "::warning title=Release failed::$app_name release creation failed, continuing."
+            fi
+          }
+
+          # Bound the burst of write requests to stay clear of GitHub's secondary rate limits
+          MAX_CONCURRENT_RELEASES=5
+          pids=()
           for apk in apks/*-output.apk; do
             [ -f "$apk" ] || continue
-
-            APK_NAME="$(basename "$apk")"
+            apk_name="$(basename "$apk")"
 
             # Extract bare app_name from filename: Re{app_name}-Version...
             # Example: "Reyoutube-Version19.16.39-...-output.apk" → "youtube"
-            APP_NAME="$(echo "$APK_NAME" | sed -n 's/^Re\([^-]*\)-.*/\1/p' | tr '[:upper:]' '[:lower:]')"
-            if [ -z "$APP_NAME" ]; then
-              echo "::warning title=Could not extract app name::Skipping $APK_NAME"
+            app_name="$(echo "$apk_name" | sed -n 's/^Re\([^-]*\)-.*/\1/p' | tr '[:upper:]' '[:lower:]')"
+            if [ -z "$app_name" ]; then
+              echo "::warning title=Could not extract app name::Skipping $apk_name"
               continue
             fi
 
             # Skip apps that don't have a per-app changelog (e.g., extra files like MicroG)
-            if [ ! -f "obtainium_sources/changelogs/${APP_NAME}.md" ]; then
-              echo "  Skipping $APP_NAME — no per-app changelog (extra file, not a patched app)"
+            if [ ! -f "obtainium_sources/changelogs/${app_name}.md" ]; then
+              echo "  Skipping $app_name: no per-app changelog (extra file, not a patched app)"
               continue
             fi
 
-            echo "::group::Releasing $APP_NAME ($APK_NAME)"
-
-            # Read human-readable app label from the generated Obtainium JSON config
-            APP_LABEL="$(jq -r '.apps[0].name // empty' "obtainium_sources/json/${APP_NAME}.json" 2>/dev/null || echo "$APP_NAME")"
-
-            # Delete existing release + tag (force-update pattern)
-            gh release delete "$APP_NAME" --repo "$TARGET_REPO" --yes --cleanup-tag 2>/dev/null || true
-
-            # Workaround for https://github.com/cli/cli/issues/8458
-            echo "[$APP_NAME] Waiting for tag deletion to propagate..."
-            for attempt in {1..20}; do
-                if ! gh api \
-                    "repos/$TARGET_REPO/git/ref/tags/$APP_NAME" \
-                    >/dev/null 2>&1; then
-                    break
-                fi
-                if (( attempt == 20 )); then
-                    echo "::error title=Tag deletion timed out::$APP_NAME still exists in $TARGET_REPO"
-                    exit 1
-                fi
-                echo "[$APP_NAME] Tag still exists; retrying in 3 seconds..."
-                sleep 3
+            while (( $(jobs -rp | wc -l) >= MAX_CONCURRENT_RELEASES )); do
+              sleep 0.5
             done
-
-            UPLOAD_ASSETS=("$apk" "obtainium_sources/changelogs/${APP_NAME}.md" "obtainium_sources/json/${APP_NAME}.json")
-            if gh release create "$APP_NAME" \
-                "${UPLOAD_ASSETS[@]}" \
-                --repo "$TARGET_REPO" \
-                --title "$APP_LABEL" \
-                --notes-file "obtainium_sources/changelogs/${APP_NAME}.md" \
-                --latest 2>&1; then
-              echo "  ✅ Released $APP_NAME"
-              RELEASE_COUNT=$((RELEASE_COUNT + 1))
-            else
-              echo "::warning title=Release failed::$APP_NAME release creation failed, continuing."
-            fi
-
-            echo "::endgroup::"
+            release_app "$apk" "$app_name" &
+            pids+=("$!")
           done
 
-          echo "Created $RELEASE_COUNT per-app release(s) in $TARGET_REPO"
+          failed=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || failed=1
+          done
+          release_count="$(find "$release_results" -type f | wc -l)"
+          echo "Created $release_count per-app release(s) in $TARGET_REPO"
+          exit "$failed"
 
       - name: Push Obtainium Export to Private Repo
         if: ${{ inputs.COMMIT_CHANGELOG && !inputs.CI_TEST}}
