@@ -11,8 +11,10 @@ from loguru import logger
 
 from main import get_app
 from src.config import BuilderConfig
+from src.exceptions import PatchingFailedError
 from src.manager.github import GitHubManager
 from src.metadata import SourceMetadata
+from src.signals import OperationCancelledError
 from src.utils import (
     default_build,
     format_changelog,
@@ -160,12 +162,14 @@ def check_if_build_is_required() -> bool:
     env = Env()
     env.read_env()
     config = BuilderConfig(env)
+    app_names: list[str] = env.list("PATCH_APPS", default_build)
+    failed_apps: list[str] = []
     build_infos: list[AppBuildInfo] = []
     resource_cache: ResourceCache = {}
     resource_lock = Lock()
     github_manager = GitHubManager(env)
 
-    for app_name in env.list("PATCH_APPS", default_build):
+    for app_name in app_names:
         logger.info(f"Checking {app_name}")
         app_obj = get_app(config, app_name)
         old_patches_versions = github_manager.get_last_version(app_obj, patches_versions_key)
@@ -177,7 +181,14 @@ def check_if_build_is_required() -> bool:
         if isinstance(old_patches_sources, str):
             old_patches_sources = [old_patches_sources]
 
-        app_obj.download_patch_resources(config, resource_cache, resource_lock, {}, Lock())
+        try:
+            app_obj.download_patch_resources(config, resource_cache, resource_lock, {}, Lock())
+        except OperationCancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 - one unreachable source must not hold back the other apps
+            logger.warning("Skipping {} until the next check: {}", app_name, e)
+            failed_apps.append(app_name)
+            continue
 
         # Compute normalized hashes for suppressing metadata-only rebuilds
         old_norm_hashes = github_manager.get_last_version_source(app_obj, pbundles_norm_hashes_key)
@@ -214,12 +225,15 @@ def check_if_build_is_required() -> bool:
             build_infos.append(build_info)
             logger.debug(f"{app_name} needs rebuild: {reason.value}")
 
+    if failed_apps and len(failed_apps) == len(app_names):
+        msg = f"Failed to check {len(failed_apps)} app(s): {', '.join(failed_apps)}"
+        raise PatchingFailedError(msg)
+
     # Print detailed summary
     _print_build_summary(build_infos)
 
     if build_infos:
-        app_names = [info.app_name for info in build_infos]
-        print(f"PATCH_APPS={','.join(app_names)}")  # noqa: T201
+        print(f"PATCH_APPS={','.join(info.app_name for info in build_infos)}")  # noqa: T201
         write_patch_updates_changelog(build_infos)
         return True
     return False
@@ -240,4 +254,5 @@ def write_patch_updates_changelog(apps: list[AppBuildInfo]) -> None:
         file1.write(changelog_doc)
 
 
-check_if_build_is_required()
+if __name__ == "__main__":
+    check_if_build_is_required()
