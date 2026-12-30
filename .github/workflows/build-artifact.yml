@@ -228,7 +228,7 @@ jobs:
 
             # Extract bare app_name from filename: Re{app_name}-Version...
             # Example: "Reyoutube-Version19.16.39-...-output.apk" → "youtube"
-            app_name="$(echo "$apk_name" | sed -n 's/^Re\([^-]*\)-.*/\1/p' | tr '[:upper:]' '[:lower:]')"
+            app_name="$(echo "$apk_name" | sed -n 's/^Re\(.*\)-Version.*/\1/p' | tr '[:upper:]' '[:lower:]')"
             if [ -z "$app_name" ]; then
               echo "::warning title=Could not extract app name::Skipping $apk_name"
               continue
