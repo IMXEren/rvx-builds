@@ -13,7 +13,7 @@ lazy from collections.abc import Callable
 
 from loguru import logger
 from tenacity import RetryCallState, Retrying, retry_if_result, stop_after_attempt
-lazy from requests import Response
+lazy from curl_cffi import Response
 
 from src.exceptions import DownloadError
 from src.signals import get_process_cancel_token

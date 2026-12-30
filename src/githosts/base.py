@@ -9,12 +9,13 @@ from enum import StrEnum
 from functools import cache, partial
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, ClassVar, Protocol, Self, cast
+from typing import Any, ClassVar, Final, Protocol, Self, cast
 from urllib.parse import urljoin, urlsplit
 lazy from collections.abc import Iterator, Mapping
 
-import requests
+from curl_cffi import requests
 from loguru import logger
+from requests.utils import parse_header_links
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
@@ -24,6 +25,7 @@ from src.structs.secret import SecretStr
 lazy from src.githosts.probe import detected_kind
 
 API_TIMEOUT = 60
+IMPERSONATE: Final = "chrome"
 MAX_REDIRECTS = 5
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 FILE_SUFFIXES = (".apk", ".apkm", ".apks", ".xapk", ".jar", ".rvp", ".mpp", ".reseam", ".exe", ".zip")
@@ -281,7 +283,8 @@ class GitHost(ABC):
             seen.add(url)
             response = self._get(url)
             yield response.json()
-            link = response.links.get("next", {}).get("url")
+            links = parse_header_links(response.headers.get("Link") or "")
+            link = next((item["url"] for item in links if item.get("rel") == "next"), None)
             current = response.url if isinstance(response.url, str) else url
             url = self._same_api_origin(current, link) if link else None
 
@@ -292,7 +295,14 @@ class GitHost(ABC):
         for _ in range(MAX_REDIRECTS + 1):
             response = request_with_rate_limit(
                 url,
-                partial(requests.get, url, headers=headers, timeout=API_TIMEOUT, allow_redirects=False),
+                partial(
+                    requests.get,
+                    url,
+                    headers=headers,
+                    timeout=API_TIMEOUT,
+                    allow_redirects=False,
+                    impersonate=IMPERSONATE,
+                ),
             )
             if response.status_code == HTTPStatus.OK:
                 return response

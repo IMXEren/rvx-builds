@@ -8,7 +8,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import pytest
-from requests import Response
+from curl_cffi import Response
 
 from src.exceptions import DownloadError
 from src.githosts.rate_limit import rate_limit_delay, request_with_rate_limit
@@ -24,8 +24,7 @@ def _response(status: int, headers: dict[str, str] | None = None, body: str = ""
     response.status_code = status
     response.url = URL
     response.headers.update(headers or {})
-    response._content = body.encode()  # noqa: SLF001 - populate the real response fixture
-    _ = response.content
+    response.content = body.encode()
     return response
 
 

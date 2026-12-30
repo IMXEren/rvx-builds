@@ -63,9 +63,10 @@ def _config(
     )
 
 
-def _response(payload: Any, links: dict[str, Any] | None = None) -> MagicMock:
+def _response(payload: Any, next_url: str | None = None) -> MagicMock:
     """Build a successful API response."""
-    response = MagicMock(status_code=200, text="", links=links or {})
+    headers = {"Link": f'<{next_url}>; rel="next", <https://example.test>; rel="first"'} if next_url else {}
+    response = MagicMock(status_code=200, text="", headers=headers)
     response.json.return_value = payload
     return response
 
@@ -169,7 +170,7 @@ class TokenScopeTests(TestCase):
         host = GitlabHost("https://gitlab.com/g/r", _config(gitlab_pat="synthetic-token"))
         for response in (
             MagicMock(status_code=302, headers={"Location": "https://elsewhere.example.test/api"}),
-            _response([], {"next": {"url": "https://elsewhere.example.test/api"}}),
+            _response([], "https://elsewhere.example.test/api"),
         ):
             with (
                 patch("src.githosts.base.requests.get", return_value=response) as get,
@@ -357,7 +358,7 @@ class GitlabHostTests(TestCase):
         """A page containing only prereleases cannot hide an older stable release."""
         next_url = "https://gitlab.com/api/v4/projects/group%2Fpatches/releases?page=2"
         responses = [
-            _response([{"tag_name": "v2-dev"}], {"next": {"url": next_url}}),
+            _response([{"tag_name": "v2-dev"}], next_url),
             _response([{"tag_name": "v1"}]),
         ]
         with patch("src.githosts.base.requests.get", side_effect=responses) as get:

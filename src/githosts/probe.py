@@ -2,17 +2,17 @@
 
 import json
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from math import inf
 from threading import Lock
 
-import requests
+from curl_cffi import Response, Session
+from curl_cffi.requests.exceptions import RequestException
 from loguru import logger
-from requests.auth import AuthBase
-from urllib3.exceptions import HTTPError
 
-from src.githosts.base import HostKind
+from src.githosts.base import IMPERSONATE, HostKind
 from src.githosts.rate_limit import rate_limit_delay
 
 PROBE_TIMEOUT = (2, 3)
@@ -61,25 +61,13 @@ def probe_kind(origin: str) -> HostKind | None:
     return state.kind
 
 
-class _AnonymousAuth(AuthBase):
-    """Suppress .netrc auth without disabling proxy and CA settings."""
-
-    def __call__(self, request: requests.PreparedRequest) -> requests.PreparedRequest:
-        return request
-
-
 def _identify(origin: str) -> tuple[HostKind | None, float | None]:
     retry_after: float | None = None
-    with requests.Session() as session:
-        session.auth = _AnonymousAuth()
-        session.headers.update({"Accept": "application/json", "User-Agent": "rvx-builds/1.0"})
+    with Session(impersonate=IMPERSONATE, headers={"Accept": "application/json"}) as session:
         try:
             for kind, path, fields in PROBES:
-                with session.get(
-                    origin + path,
-                    allow_redirects=False,
-                    timeout=PROBE_TIMEOUT,
-                    stream=True,
+                with closing(
+                    session.get(origin + path, allow_redirects=False, timeout=PROBE_TIMEOUT, stream=True),
                 ) as response:
                     if response.status_code == HTTPStatus.TOO_MANY_REQUESTS:
                         return None, max(1, rate_limit_delay(response, 0) or 0)
@@ -88,22 +76,24 @@ def _identify(origin: str) -> tuple[HostKind | None, float | None]:
                         continue
                     if detected := _match(kind, fields, response):
                         return detected, None
-        except (requests.RequestException, HTTPError) as exc:
+        except RequestException as exc:
             logger.debug("Git host probe at {} failed: {}", origin, type(exc).__name__)
             retry_after = TRANSIENT_DELAY
     return None, retry_after
 
 
-def _match(kind: HostKind, fields: tuple[tuple[str, type], ...], response: requests.Response) -> HostKind | None:
+def _match(kind: HostKind, fields: tuple[tuple[str, type], ...], response: Response) -> HostKind | None:
     if "X-GitLab-Meta" in response.headers:
         return HostKind.GITLAB
     if "X-GitHub-Enterprise-Version" in response.headers:
         return HostKind.GITHUB
     if response.status_code != HTTPStatus.OK or "json" not in response.headers.get("Content-Type", "").lower():
         return None
-    body = response.raw.read(MAX_PROBE_BYTES + 1, decode_content=True)
-    if len(body) > MAX_PROBE_BYTES:
-        return None
+    body = b""
+    for chunk in response.iter_content():
+        body += chunk
+        if len(body) > MAX_PROBE_BYTES:
+            return None
     try:
         payload = json.loads(body)
     except ValueError:

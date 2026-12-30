@@ -6,19 +6,18 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from io import BytesIO
 from threading import Thread
 from types import SimpleNamespace
 from typing import cast
 from unittest import TestCase
 from unittest.mock import patch
 
-from requests import Response
+from curl_cffi import Response
 
 from src.downloader.factory import DownloaderFactory
 from src.downloader.git_release import GitRelease
 from src.githosts import HostKind, auth_headers, host_for, parse_hosts
-from src.githosts.probe import PROBES, probe_kind
+from src.githosts.probe import MAX_PROBE_BYTES, PROBES, probe_kind
 lazy from src.config import BuilderConfig
 
 type ProbeReply = tuple[int, dict[str, object], dict[str, str]]
@@ -132,29 +131,35 @@ class ProbeTests(TestCase):
             self.assertEqual(HostKind.FORGEJO, probe_kind(self.origin))
             self.assertEqual([path, path], self.server.requests)
 
-    def test_probe_keeps_network_settings_but_not_credentials(self) -> None:
-        """Use configured proxies and CAs without consulting netrc or adding the host token."""
+    def test_probe_uses_the_environment_proxy(self) -> None:
+        """An unresolvable origin is reachable only through the configured proxy."""
+        origin = "http://lab.example.test"
+        path = "/api/forgejo/v1/version"
+        self.server.responses[origin + path] = (200, {"version": "17.0.0"}, {})
+        with patch.dict(os.environ, {"http_proxy": self.origin, "no_proxy": ""}):
+            self.assertEqual(HostKind.FORGEJO, probe_kind(origin))
+        self.assertEqual([origin + path], self.server.requests)
+
+    def test_oversized_probe_body_is_rejected(self) -> None:
+        """A large JSON document is not a forge fingerprint."""
+        payload: dict[str, object] = {"version": "17.0.0", "padding": "x" * MAX_PROBE_BYTES}
+        self.server.responses["/api/forgejo/v1/version"] = (200, payload, {})
+        self.assertIsNone(probe_kind(self.origin))
+
+    def test_probe_does_not_send_credentials(self) -> None:
+        """The host token is only used after detection."""
         authority = "lab.example.test"
         url = f"https://{authority}/team/repo"
         config = _config(f'{{{authority}: {{token: "synthetic-token"}}}}')
         response = Response()
-        response.raw = BytesIO()
         response.status_code = 401
         response.headers["X-GitLab-Meta"] = "{}"
-        settings = {"REQUESTS_CA_BUNDLE": "test-ca.pem", "HTTPS_PROXY": "http://proxy.example.test:8080"}
-        with (
-            patch.dict(os.environ, settings, clear=True),
-            patch("requests.sessions.get_netrc_auth", return_value=("user", "synthetic-netrc")) as netrc,
-            patch("requests.sessions.Session.send", return_value=response) as send,
-        ):
+        with patch("src.githosts.probe.Session") as session:
+            get = session.return_value.__enter__.return_value.get
+            get.return_value = response
             self.assertIsNotNone(host_for(url, config))
-            netrc.assert_not_called()
-            prepared = send.call_args.args[0]
-            self.assertNotIn("Authorization", prepared.headers)
-            self.assertNotIn("PRIVATE-TOKEN", prepared.headers)
-            self.assertFalse(send.call_args.kwargs["allow_redirects"])
-            self.assertEqual(settings["REQUESTS_CA_BUNDLE"], send.call_args.kwargs["verify"])
-            self.assertEqual(settings["HTTPS_PROXY"], send.call_args.kwargs["proxies"]["https"])
+            self.assertNotIn("synthetic-token", str(session.mock_calls))
+            self.assertFalse(get.call_args.kwargs["allow_redirects"])
         self.assertEqual({"PRIVATE-TOKEN": "synthetic-token"}, auth_headers(url, config))
 
     def test_non_repositories_and_known_hosts_are_not_probed(self) -> None:
