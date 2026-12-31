@@ -3,7 +3,7 @@
 import json
 import secrets
 from typing import Any, Self, cast
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from loguru import logger
 
@@ -57,17 +57,28 @@ class ApkPure(Downloader):
         return APK_PURE_URL.format(package_name) if found else ""
 
     @staticmethod
-    def _direct_builds(package_name: str, version: str, codes: set[int]) -> list[dict[str, Any]]:
+    def _direct_builds(package_name: str, version: str, codes: set[int], archs: list[str]) -> list[dict[str, Any]]:
         """Return builds of version codes the history no longer lists, from the direct file endpoint."""
         builds = []
+        # The endpoint takes a single ABI.
+        params = {"nc": archs[0]} if len(archs) == 1 else {}
         for code in sorted(codes):
-            for kind in ("APK", "XAPK"):
+            xapk_size: int | None = None
+            for kind in ("XAPK", "APK"):
                 url = APK_PURE_DIRECT_URL.format(kind=kind, package=package_name, code=code)
-                location = session.get(url, allow_redirects=False, timeout=request_timeout).headers.get("location")
-                if location and (urlsplit(location).hostname or "").endswith(FILE_HOST):
-                    builds.append(
-                        {"version_name": version, "version_code": code, "asset": {"type": kind, "url": location}},
-                    )
+                response = session.get(url, params=params, allow_redirects=False, timeout=request_timeout)
+                location = response.headers.get("location")
+                if not location or not (urlsplit(location).hostname or "").endswith(FILE_HOST):
+                    continue
+                size = int(parse_qs(urlsplit(location).query).get("full_size", ["0"])[0])
+                if kind == "XAPK":
+                    xapk_size = size
+                elif xapk_size is not None and size <= xapk_size:
+                    # An APK no larger than the XAPK can be just the base split inside it.
+                    continue
+                builds.append(
+                    {"version_name": version, "version_code": code, "asset": {"type": kind, "url": location}},
+                )
         return builds
 
     def _download_build(self: Self, app: APP, version: str | None) -> tuple[str, str]:
@@ -88,7 +99,7 @@ class ApkPure(Downloader):
         codes = VersionSorter.target_codes(app.compatible_version_codes, wanted, archs)
         builds = [b for b in builds if int(b.get("version_code") or 0) in codes] or builds
         if not builds and codes:
-            builds = self._direct_builds(app.package_name, wanted, codes)
+            builds = self._direct_builds(app.package_name, wanted, codes, archs)
         if not builds:
             msg = f"Unable to find {app.app_name} version {version or 'latest'} on APKPure"
             raise VersionNotFoundError(msg, url=app.download_source)

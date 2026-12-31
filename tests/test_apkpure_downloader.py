@@ -90,16 +90,49 @@ class ApkPureDownloaderTests(TestCase):
         self.assertEqual("EXAMPLE.xapk", file_name)
         download.assert_called_once_with("https://f/10/XAPK", "EXAMPLE.xapk")
 
+    def _download_direct(self: Self, app: APP, sizes: dict[str, int]) -> tuple[str, Any, Any]:
+        """Download an unlisted version while the direct endpoint serves only the kinds with a size."""
+
+        def redirect(url: str, **_kwargs: Any) -> SimpleNamespace:
+            kind = url.split("/b/", 1)[1].split("/", 1)[0]
+            location = (
+                f"https://data.winudf.com/{kind}/x?full_size={sizes[kind]}" if kind in sizes else "https://apkpure.com"
+            )
+            return SimpleNamespace(headers={"location": location})
+
+        with patch("src.downloader.apkpure.session.get", side_effect=redirect) as get:
+            file_name, download = self._download(app, "0.9")
+        return file_name, download, get
+
     def test_build_older_than_the_list_uses_the_direct_endpoint(self: Self) -> None:
-        """A targeted code the 20-build list omits is still fetched from the direct file endpoint."""
-        signed = "https://data.winudf.com/APK/x?filename=Example_0.9_APKPure.apk"
-        redirect = SimpleNamespace(headers={"location": signed})
-        with patch("src.downloader.apkpure.session.get", return_value=redirect) as get:
-            file_name, download = self._download(_app({"0.9": {"arm64-v8a": {9}}}), "0.9")
+        """A targeted code the list omits is fetched directly, as an APK when there is no XAPK."""
+        file_name, download, get = self._download_direct(_app({"0.9": {"arm64-v8a": {9}}}), {"APK": 5})
 
         self.assertEqual("EXAMPLE.apk", file_name)
-        download.assert_called_once_with(signed, "EXAMPLE.apk")
+        download.assert_called_once_with("https://data.winudf.com/APK/x?full_size=5", "EXAMPLE.apk")
         self.assertIn("versionCode=9", get.call_args_list[0].args[0])
+        self.assertEqual({"nc": "arm64-v8a"}, get.call_args_list[0].kwargs["params"])
+
+    def test_direct_endpoint_skips_a_base_split(self: Self) -> None:
+        """An APK smaller than the XAPK can be only its base split, so the XAPK wins."""
+        file_name, download, _ = self._download_direct(_app({"0.9": {"arm64-v8a": {9}}}), {"APK": 5, "XAPK": 7})
+
+        self.assertEqual("EXAMPLE.xapk", file_name)
+        download.assert_called_once_with("https://data.winudf.com/XAPK/x?full_size=7", "EXAMPLE.xapk")
+
+    def test_direct_endpoint_keeps_a_standalone_apk(self: Self) -> None:
+        """An APK larger than the XAPK is not a split of it, so the usual APK preference holds."""
+        file_name, _, _ = self._download_direct(_app({"0.9": {"arm64-v8a": {9}}}), {"APK": 9, "XAPK": 7})
+
+        self.assertEqual("EXAMPLE.apk", file_name)
+
+    def test_direct_endpoint_gets_no_abi_for_multi_abi_builds(self: Self) -> None:
+        """The endpoint takes one ABI, so a multi-ABI build does not narrow the request."""
+        app = _app({"0.9": {"arm64-v8a": {9}}})
+        app.archs_to_build = ["arm64-v8a", "armeabi-v7a"]
+        _, _, get = self._download_direct(app, {"XAPK": 7})
+
+        self.assertEqual({}, get.call_args_list[0].kwargs["params"])
 
     def test_missing_version_lets_the_fallback_try_another(self: Self) -> None:
         """A version APKPure does not list raises the error the version fallback handles."""
